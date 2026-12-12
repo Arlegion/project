@@ -1,0 +1,72 @@
+@page "/verify"
+@inject RegistrationVerifier Verifier
+@inject UserService Users
+@inject NavigationManager Nav
+
+<PageTitle>Подтверждение email</PageTitle>
+<div class="auth">
+<h1>Подтверждение email</h1>
+
+@if (Pending is null)
+{
+    <p class="error">Сессия регистрации истекла или не найдена.</p>
+    <p><a href="/register">Начать регистрацию заново</a></p>
+}
+else
+{
+    <p>Мы отправили 6-значный код на <b>@Pending.Email</b>. Код действует 10 минут.</p>
+
+    <EditForm Model="Model" FormName="verify" OnValidSubmit="DoVerify" method="post" class="form">
+        <DataAnnotationsValidator />
+        @if (error is not null) { <p class="error">@error</p> }
+        <label>Код из письма <InputText @bind-Value="Model.Code" maxlength="6" inputmode="numeric" autocomplete="one-time-code" /></label>
+        <button type="submit">Подтвердить</button>
+    </EditForm>
+
+    <form method="post" @onsubmit="Resend" @formname="resend" style="margin-top:12px">
+        <AntiforgeryToken />
+        @if (info is not null) { <p class="ok">@info</p> }
+        <button type="submit" class="secondary">Отправить код повторно</button>
+    </form>
+}
+
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "token")] string? Token { get; set; }
+    [SupplyParameterFromForm(FormName = "verify")] CodeModel Model { get; set; } = new();
+    PendingRegistration? Pending => Verifier.Get(Token);
+    string? error, info;
+
+    async Task DoVerify()
+    {
+        var (status, p) = Verifier.Verify(Token, Model.Code);
+        switch (status)
+        {
+            case VerifyStatus.Ok:
+                var (ok, err) = await Users.RegisterAsync(
+                    p!.Login, p.Name, p.Email, p.Phone, p.Birth, p.PasswordHash);
+                if (!ok) { error = err; return; }
+                Verifier.Remove(Token);
+                Nav.NavigateTo("/login?registered=1", forceLoad: true);
+                break;
+            case VerifyStatus.Wrong: error = "Неверный код"; break;
+            case VerifyStatus.Expired: error = "Срок действия кода истёк. Отправьте код повторно."; break;
+            case VerifyStatus.TooManyAttempts: error = "Слишком много попыток. Отправьте код повторно."; break;
+            default: error = "Сессия регистрации истекла. Начните заново."; break;
+        }
+    }
+
+    async Task Resend()
+    {
+        var (ok, msg) = await Verifier.ResendAsync(Token);
+        if (ok) info = msg; else error = msg;
+    }
+
+    class CodeModel
+    {
+        [Required(ErrorMessage = "Введите код")]
+        [RegularExpression(@"^\d{6}$", ErrorMessage = "Код состоит из 6 цифр")]
+        public string Code { get; set; } = "";
+    }
+}

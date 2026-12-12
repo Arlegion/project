@@ -1,0 +1,172 @@
+@page "/profile"
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@attribute [Authorize]
+@inject CabinetService Cabinet
+@inject AuthenticationStateProvider AuthProvider
+
+<PageTitle>Личный кабинет</PageTitle>
+
+@if (!loaded)
+{
+    <p>Загрузка…</p>
+}
+else if (!isClient)
+{
+    <StaffCabinet />
+}
+else if (data is null)
+{
+    <p class="error">Не удалось загрузить данные. <a href="/login">Войти заново</a></p>
+}
+else
+{
+    <section class="cab-hero">
+        <div class="cab-avatar">@Initial</div>
+        <div class="cab-who">
+            <h1>@data.Profile.Name</h1>
+            <span>@@@data.Profile.Login</span>
+            <div class="cab-contacts">
+                @if (data.Profile.Email is not null) { <span>@data.Profile.Email</span> }
+                @if (data.Profile.Phone is not null) { <span>@data.Profile.Phone</span> }
+                @if (data.Profile.Birth is { } b) { <span>День рождения: @b.ToString("dd.MM.yyyy")</span> }
+            </div>
+        </div>
+        <a class="cab-book" href="/services">Записаться</a>
+    </section>
+
+    <section class="cab-stats">
+        <div><b>@data.Upcoming.Count</b><small>предстоящих записей</small></div>
+        <div><b>@data.Past.Count</b><small>визитов в истории</small></div>
+        <div><b>@data.Past.Sum(o => o.Total).ToString("0.00")</b><small>потрачено</small></div>
+        <div>
+            <b>@(data.Upcoming.Count > 0 ? data.Upcoming[0].Start.ToString("dd.MM HH:mm") : "—")</b>
+            <small>ближайшая запись</small>
+        </div>
+    </section>
+
+    <HairstylePhoto />
+
+    @if (message is not null) { <p class="ok cab-msg">@message</p> }
+    @if (error is not null) { <p class="error cab-msg">@error</p> }
+
+    <h2 class="cab-title">Предстоящие записи</h2>
+    @if (data.Upcoming.Count == 0)
+    {
+        <div class="cab-empty">
+            <p>У вас пока нет предстоящих записей.</p>
+            <a class="cab-book" href="/services">Выбрать услуги</a>
+        </div>
+    }
+    else
+    {
+        @foreach (var o in data.Upcoming)
+        {
+            <article class="cab-card">
+                <div class="cab-date">
+                    <b>@o.Start.ToString("dd")</b>
+                    <span>@MonthShort(o.Start)</span>
+                    <small>@o.Start.ToString("HH:mm")–@o.End.ToString("HH:mm")</small>
+                </div>
+                <div class="cab-body">
+                    <div class="cab-head">
+                        <b>Запись №@o.Id</b>
+                        <span>@DayName(o.Start)</span>
+                    </div>
+                    <div class="cab-master">Мастер: @(o.MasterName ?? "—")</div>
+                    <ul class="cab-lines">
+                        @foreach (var l in o.Lines)
+                        {
+                            <li><span>@l.Name</span><span>@l.Price.ToString("0.00")</span></li>
+                        }
+                    </ul>
+                    <div class="cab-foot">
+                        @if (o.DiscountName is not null)
+                        {
+                            <span class="badge">@o.DiscountName −@o.Percent.ToString("0.##")%</span>
+                        }
+                        <span class="cab-total">Итого: <b>@o.Total.ToString("0.00")</b></span>
+                    </div>
+
+                    <div class="cab-cancel">
+                        @if (confirmId == o.Id)
+                        {
+                            <span>Отменить эту запись?</span>
+                            <button class="danger" disabled="@busy" @onclick="() => Cancel(o.Id)">Да, отменить</button>
+                            <button class="secondary" @onclick="() => confirmId = null">Нет</button>
+                        }
+                        else if (o.CanCancel)
+                        {
+                            <button class="secondary" @onclick="() => AskCancel(o.Id)">Отменить запись</button>
+                            <small>Отмена возможна до @o.CancelDeadline.ToString("dd.MM.yyyy HH:mm")</small>
+                        }
+                        else
+                        {
+                            <button class="secondary" disabled>Отмена недоступна</button>
+                            <small>Отменить можно было не позднее чем за сутки (до @o.CancelDeadline.ToString("dd.MM HH:mm"))</small>
+                        }
+                    </div>
+                </div>
+            </article>
+        }
+    }
+
+    <h2 class="cab-title">История посещений</h2>
+    @if (data.Past.Count == 0)
+    {
+        <p class="muted">Здесь появятся ваши прошедшие визиты.</p>
+    }
+    else
+    {
+        <div class="cab-history">
+            @foreach (var o in data.Past)
+            {
+                <div class="cab-hrow">
+                    <div>
+                        <b>@o.Start.ToString("dd.MM.yyyy HH:mm")</b>
+                        <small>@(o.MasterName ?? "—")</small>
+                    </div>
+                    <div class="cab-hsvc">@string.Join(", ", o.Lines.Select(l => l.Name))</div>
+                    <div class="cab-htotal">@o.Total.ToString("0.00")</div>
+                </div>
+            }
+        </div>
+    }
+}
+
+@code {
+    static readonly System.Globalization.CultureInfo Ru = new("ru-RU");
+
+    CabinetData? data;
+    bool loaded, isClient, busy;
+    long? confirmId;
+    string? message, error;
+
+    string Initial => string.IsNullOrWhiteSpace(data?.Profile.Name) ? "?" : data!.Profile.Name.Trim()[..1].ToUpper();
+    static string MonthShort(DateTime d) => d.ToString("MMM", Ru).TrimEnd('.');
+    static string DayName(DateTime d) => Ru.TextInfo.ToTitleCase(d.ToString("dddd", Ru));
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+        isClient = user.IsInRole("User");
+        if (isClient) data = await Cabinet.GetAsync();
+        loaded = true;
+    }
+
+    void AskCancel(long id)
+    {
+        confirmId = id;
+        message = error = null;
+    }
+
+    async Task Cancel(long id)
+    {
+        busy = true;
+        message = error = null;
+        var (ok, err) = await Cabinet.CancelAsync(id);
+        if (ok) message = "Запись отменена."; else error = err;
+        confirmId = null;
+        data = await Cabinet.GetAsync();
+        busy = false;
+    }
+}

@@ -1,0 +1,365 @@
+@page "/admin/workload"
+@attribute [Authorize(Roles = "Admin")]
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inject WorkloadService Workload
+@inject ServiceCatalog Catalog
+@inject AuthenticationStateProvider AuthProvider
+
+<PageTitle>Загрузка мастеров</PageTitle>
+<p><a href="/admin">← Меню администратора</a></p>
+<h1>Загрузка мастеров</h1>
+
+@if (!loaded)
+{
+    <p>Загрузка…</p>
+}
+else if (!allowed)
+{
+    <p class="error">Нет доступа. <a href="/login">Войти</a></p>
+}
+else
+{
+    <div class="wl-bar">
+        <div class="wl-switch">
+            <button class="@(dayMode ? "secondary" : "")" @onclick="() => dayMode = false">Неделя</button>
+            <button class="@(dayMode ? "" : "secondary")" @onclick="() => dayMode = true">День</button>
+        </div>
+
+        <div class="wl-nav">
+            <button class="secondary" @onclick="Prev" title="Назад">‹</button>
+            <button class="secondary" @onclick="() => SetDate(DateTime.Today)">Сегодня</button>
+            <button class="secondary" @onclick="Next" title="Вперёд">›</button>
+            <input type="date" value="@DateText" @onchange="OnDate" />
+        </div>
+
+        <label class="wl-filter">Профессия
+            <select @bind="professionId" @bind:after="ClearMaster">
+                <option value="0">Все мастера</option>
+                @foreach (var p in Professions)
+                {
+                    <option value="@p.Id">@p.Title</option>
+                }
+            </select>
+        </label>
+
+        <button class="secondary" @onclick="Reload" title="Загрузить данные заново">Обновить</button>
+    </div>
+
+    @if (SelectedMaster is { } sel)
+    {
+        <div class="wl-selected">
+            <span>Показан только график мастера: <b>@sel.Name</b> <small>(@sel.Profession)</small></span>
+            <button class="secondary" @onclick="ClearMaster">Показать всех</button>
+        </div>
+    }
+
+    <h2 class="wl-title">@Title</h2>
+
+    @if (!VisibleMasters.Any())
+    {
+        <p class="muted">Мастеров не найдено.</p>
+    }
+    else if (!dayMode)
+    {
+        <div class="table-wrap">
+            <table class="admin-table wl-table">
+                <thead>
+                    <tr>
+                        <th>Мастер</th>
+                        @for (var i = 0; i < 7; i++)
+                        {
+                            var d = Monday.AddDays(i);
+                            <th class="@(d == DateTime.Today ? "today" : "")">@DayNames[i]<small>@d.ToString("dd.MM")</small></th>
+                        }
+                        <th>За неделю</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var m in VisibleMasters)
+                    {
+                        var weekBusy = 0;
+                        var weekCount = 0;
+                        <tr>
+                            <td><button class="wl-link" @onclick="() => SelectMaster(m.Id)" title="Показать только этого мастера"><b>@m.Name</b></button><small>@m.Profession</small></td>
+                            @for (var i = 0; i < 7; i++)
+                            {
+                                var d = Monday.AddDays(i);
+                                var list = For(m.Id, d).ToList();
+                                var busy = WorkloadService.BusyMinutes(list, d);
+                                var pct = Pct(busy, WorkloadService.WorkMinutesPerDay);
+                                weekBusy += busy;
+                                weekCount += list.Count;
+                                <td class="wl-td">
+                                    <button class="wl-cell @Level(pct)" @onclick="() => OpenDay(d, m.Id)" title="Открыть день этого мастера">
+                                        @if (list.Count == 0)
+                                        {
+                                            <span class="wl-free">свободен</span>
+                                        }
+                                        else
+                                        {
+                                            <b>@pct%</b>
+                                            <small>@list.Count @Plural(list.Count) · @FormatMinutes(busy)</small>
+                                            <span class="wl-meter"><i style="width:@(pct)%"></i></span>
+                                        }
+                                    </button>
+                                </td>
+                            }
+                            @{
+                                var weekPct = Pct(weekBusy, WorkloadService.WorkMinutesPerDay * 7);
+                            }
+                            <td class="wl-total">
+                                <b>@weekPct%</b>
+                                <small>@weekCount @Plural(weekCount) · @FormatMinutes(weekBusy)</small>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+                <tfoot>
+                    <tr>
+                        <td>Записей всего</td>
+                        @for (var i = 0; i < 7; i++)
+                        {
+                            var d = Monday.AddDays(i);
+                            <td>@VisibleAppointments.Count(a => a.Start.Date == d)</td>
+                        }
+                        <td>@VisibleAppointments.Count()</td>
+                    </tr>
+                </tfoot>
+            </table>
+        </div>
+
+        <div class="wl-legend">
+            <span><i class="wl-dot none"></i>нет записей</span>
+            <span><i class="wl-dot low"></i>до 40%</span>
+            <span><i class="wl-dot mid"></i>40–75%</span>
+            <span><i class="wl-dot high"></i>от 75%</span>
+            <small>Загрузка — доля занятого времени от рабочего дня @(WorkloadService.OpenHour):00–@(WorkloadService.CloseHour):00</small>
+        </div>
+    }
+    else
+    {
+        <div class="wl-timeline" style="--hours:@(WorkloadService.CloseHour - WorkloadService.OpenHour)">
+            <div class="wl-row wl-head">
+                <div class="wl-name"></div>
+                <div class="wl-track wl-scale">
+                    @for (var h = WorkloadService.OpenHour; h < WorkloadService.CloseHour; h++)
+                    {
+                        <span style="left:@HourLeft(h)">@h:00</span>
+                    }
+                </div>
+            </div>
+
+            @foreach (var m in VisibleMasters)
+            {
+                var list = For(m.Id, date).OrderBy(a => a.Start).ToList();
+                var busy = WorkloadService.BusyMinutes(list, date);
+                var pct = Pct(busy, WorkloadService.WorkMinutesPerDay);
+                <div class="wl-row">
+                    <div class="wl-name">
+                        <button class="wl-link" @onclick="() => SelectMaster(m.Id)" title="Показать только этого мастера"><b>@m.Name</b></button>
+                        <small>@m.Profession · @list.Count @Plural(list.Count) · <span class="wl-pct @Level(pct)">@pct%</span></small>
+                    </div>
+                    <div class="wl-track">
+                        @foreach (var a in list.Where(InWorkHours))
+                        {
+                            <a class="wl-bar-item" style="@BarStyle(a)" href="/admin/orders/@a.OrderId"
+                               title="@Tooltip(a)">
+                                <span>@a.Start.ToString("HH:mm") @a.Client</span>
+                            </a>
+                        }
+                        @if (NowLeft is { } left)
+                        {
+                            <div class="wl-now" style="left:@left"></div>
+                        }
+                    </div>
+                </div>
+            }
+        </div>
+
+        @if (OutsideHours > 0)
+        {
+            <p class="warn">Записей вне рабочего времени (на графике не показаны, но есть в таблице ниже): @OutsideHours</p>
+        }
+
+        <h2 class="wl-title">Записи дня</h2>
+        @if (!DayAppointments.Any())
+        {
+            <p class="muted">На этот день записей нет.</p>
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="admin-table">
+                    <thead>
+                        <tr><th>Время</th><th>Мастер</th><th>Клиент</th><th>Услуги</th><th>Сумма</th><th></th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var a in DayAppointments)
+                        {
+                            <tr>
+                                <td>@a.Start.ToString("HH:mm")–@a.End.ToString("HH:mm")</td>
+                                <td>@MasterName(a.EmployeeId)</td>
+                                <td>@a.Client</td>
+                                <td>@(a.Services.Length == 0 ? "—" : a.Services)</td>
+                                <td>@a.Total.ToString("0.00")</td>
+                                <td class="actions"><a class="btn-link" href="/admin/orders/@a.OrderId">Изменить</a></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    }
+}
+
+@code {
+    static readonly string[] DayNames = { "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс" };
+    static readonly string[] DayFull =
+        { "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье" };
+
+    List<MasterItem> masters = new();
+    List<WorkloadAppointment> appointments = new();
+    DateTime date = DateTime.Today;
+    DateTime loadedWeek;
+    bool dayMode, loaded, allowed;
+    long professionId;
+    long selectedMasterId;
+
+    static DateTime WeekStart(DateTime d) => d.Date.AddDays(-(((int)d.DayOfWeek + 6) % 7));
+    DateTime Monday => WeekStart(date);
+    string DateText => date.ToString("yyyy-MM-dd");
+
+    string Title => dayMode
+        ? $"{DayFull[((int)date.DayOfWeek + 6) % 7]}, {date:dd.MM.yyyy}"
+        : $"{Monday:dd.MM} – {Monday.AddDays(6):dd.MM.yyyy}";
+
+    IEnumerable<MasterItem> VisibleMasters =>
+        masters.Where(m => (!m.Dismissed || appointments.Any(a => a.EmployeeId == m.Id))   // удалённые мастера видны, пока есть их заказы за период
+                           && (professionId == 0 || m.ProfessionId == professionId)
+                           && (selectedMasterId == 0 || m.Id == selectedMasterId));
+
+    MasterItem? SelectedMaster => selectedMasterId == 0 ? null : masters.FirstOrDefault(m => m.Id == selectedMasterId);
+
+    // Повторный клик по выбранному мастеру снимает выбор
+    void SelectMaster(long id) => selectedMasterId = selectedMasterId == id ? 0 : id;
+
+    void ClearMaster() => selectedMasterId = 0;
+
+    IEnumerable<(long Id, string Title)> Professions => masters
+        .GroupBy(m => m.ProfessionId)
+        .Select(g => (g.Key, g.First().Profession))
+        .OrderBy(p => p.Item2);
+
+    IEnumerable<WorkloadAppointment> VisibleAppointments
+    {
+        get
+        {
+            var ids = VisibleMasters.Select(m => m.Id).ToHashSet();
+            return appointments.Where(a => ids.Contains(a.EmployeeId));
+        }
+    }
+
+    IEnumerable<WorkloadAppointment> DayAppointments =>
+        VisibleAppointments.Where(a => a.Start.Date == date.Date).OrderBy(a => a.Start);
+
+    IEnumerable<WorkloadAppointment> For(long masterId, DateTime day) =>
+        appointments.Where(a => a.EmployeeId == masterId && a.Start.Date == day.Date);
+
+    bool InWorkHours(WorkloadAppointment a) =>
+        a.End > a.Start.Date.AddHours(WorkloadService.OpenHour) && a.Start < a.Start.Date.AddHours(WorkloadService.CloseHour);
+
+    int OutsideHours => DayAppointments.Count(a => !InWorkHours(a));
+
+    string MasterName(long id) => masters.FirstOrDefault(m => m.Id == id)?.Name ?? $"Мастер №{id}";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+        allowed = user.IsInRole("Admin");
+        if (allowed)
+        {
+            masters = await Catalog.GetMastersAsync(includeDismissed: true);
+            await Load();
+        }
+        loaded = true;
+    }
+
+    async Task Load()
+    {
+        loadedWeek = Monday;
+        appointments = await Workload.GetAppointmentsAsync(loadedWeek, loadedWeek.AddDays(7));
+    }
+
+    Task Reload() => Load();
+
+    // Данные хранятся на неделю целиком, поэтому перезагружаем их только при переходе на другую неделю
+    async Task SetDate(DateTime d)
+    {
+        date = d.Date;
+        if (WeekStart(date) != loadedWeek) await Load();
+    }
+
+    Task Prev() => SetDate(date.AddDays(dayMode ? -1 : -7));
+    Task Next() => SetDate(date.AddDays(dayMode ? 1 : 7));
+
+    async Task OnDate(ChangeEventArgs e)
+    {
+        if (DateTime.TryParseExact(e.Value?.ToString(), "yyyy-MM-dd",
+                System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d))
+            await SetDate(d);
+    }
+
+    // Клик по дню в строке мастера: открываем этот день и оставляем только данного мастера
+    async Task OpenDay(DateTime d, long masterId)
+    {
+        selectedMasterId = masterId;
+        dayMode = true;
+        await SetDate(d);
+    }
+
+    static int Pct(int minutes, int capacity) => capacity <= 0 ? 0 : Math.Min(100, (int)Math.Round(minutes * 100.0 / capacity));
+
+    static string Level(int pct) => pct == 0 ? "none" : pct < 40 ? "low" : pct < 75 ? "mid" : "high";
+
+    static string FormatMinutes(int m)
+    {
+        var h = m / 60; var min = m % 60;
+        return h > 0 && min > 0 ? $"{h} ч {min} м" : h > 0 ? $"{h} ч" : $"{min} м";
+    }
+
+    static string Plural(int n)
+    {
+        var a = n % 100;
+        if (a is >= 11 and <= 14) return "записей";
+        return (n % 10) switch { 1 => "запись", 2 or 3 or 4 => "записи", _ => "записей" };
+    }
+
+    // Позиции на шкале дня (проценты считаются в инвариантной культуре, иначе запятая сломает CSS)
+    static string HourLeft(int hour) =>
+        FormattableString.Invariant($"{(hour - WorkloadService.OpenHour) * 100.0 / (WorkloadService.CloseHour - WorkloadService.OpenHour):0.###}%");
+
+    string BarStyle(WorkloadAppointment a)
+    {
+        var total = WorkloadService.WorkMinutesPerDay;
+        var open = date.Date.AddHours(WorkloadService.OpenHour);
+        var s = Math.Max(0, (a.Start - open).TotalMinutes);
+        var e = Math.Min(total, (a.End - open).TotalMinutes);
+        return FormattableString.Invariant($"left:{s * 100 / total:0.###}%;width:{(e - s) * 100 / total:0.###}%");
+    }
+
+    string? NowLeft
+    {
+        get
+        {
+            var now = DateTime.Now;
+            if (date.Date != now.Date) return null;
+            var open = now.Date.AddHours(WorkloadService.OpenHour);
+            var m = (now - open).TotalMinutes;
+            if (m < 0 || m > WorkloadService.WorkMinutesPerDay) return null;
+            return FormattableString.Invariant($"{m * 100 / WorkloadService.WorkMinutesPerDay:0.###}%");
+        }
+    }
+
+    static string Tooltip(WorkloadAppointment a) =>
+        $"{a.Start:HH:mm}–{a.End:HH:mm} · {a.Client}\n{(a.Services.Length == 0 ? "без услуг" : a.Services)}\nСумма: {a.Total:0.00}";
+}

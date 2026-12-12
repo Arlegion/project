@@ -1,0 +1,91 @@
+@page "/register"
+@inject UserService Users
+@inject ILogger<Register> Log
+@inject RegistrationVerifier Verifier
+@inject NavigationManager Nav
+
+<PageTitle>Регистрация</PageTitle>
+<div class="auth">
+<h1>Регистрация</h1>
+
+<EditForm Model="Model" FormName="register" OnValidSubmit="DoRegister" method="post" class="form">
+    <DataAnnotationsValidator />
+    <ValidationSummary />
+    @if (error is not null) { <p class="error">@error</p> }
+
+    <label>Логин <InputText @bind-Value="Model.Login" /></label>
+    <label>Имя <InputText @bind-Value="Model.Name" /></label>
+    <label>Email <InputText type="email" @bind-Value="Model.Email" placeholder="name@example.com" /></label>
+    <label>Телефон <InputText @bind-Value="Model.Phone" placeholder="375291234567" inputmode="numeric" /></label>
+    <label>Дата рождения <InputDate @bind-Value="Model.BirthDate" max="@Today" /></label>
+    <label>Пароль <InputText type="password" @bind-Value="Model.Password" /></label>
+    <label>Повтор пароля <InputText type="password" @bind-Value="Model.Confirm" /></label>
+    <button type="submit">Зарегистрироваться</button>
+</EditForm>
+<p>Уже есть аккаунт? <a href="/login">Войти</a></p>
+
+</div>
+
+@code {
+    [SupplyParameterFromForm] RegisterModel Model { get; set; } = new();
+    string? error;
+    static string Today => DateTime.Today.ToString("yyyy-MM-dd");
+
+    async Task DoRegister()
+    {
+        error = await Users.CheckAvailableAsync(Model.Login, Model.Email, Model.Phone);
+        if (error is not null) return;
+
+        var pending = new PendingRegistration
+        {
+            Login = Model.Login.Trim(),
+            Name = Model.Name.Trim(),
+            Email = Model.Email.Trim().ToLowerInvariant(),
+            Phone = Model.Phone.Trim(),
+            Birth = Model.BirthDate,
+            PasswordHash = BCrypt.Net.BCrypt.HashPassword(Model.Password)
+        };
+
+        string token;
+        try
+        {
+            token = await Verifier.StartAsync(pending);
+        }
+        catch (Exception ex) when (ex is not Microsoft.AspNetCore.Components.NavigationException)
+        {
+            Log.LogError(ex, "Ошибка отправки письма");
+            error = "Не удалось отправить письмо: " + ex.Message;
+            return;
+        }
+
+        // Редирект вне try/catch: NavigateTo в SSR работает через NavigationException
+        Nav.NavigateTo($"/verify?token={token}", forceLoad: true);
+    }
+
+    class RegisterModel
+    {
+        [Required(ErrorMessage = "Введите логин"), StringLength(50, MinimumLength = 3, ErrorMessage = "Логин: 3–50 символов")]
+        public string Login { get; set; } = "";
+
+        [Required(ErrorMessage = "Введите имя"), StringLength(100)]
+        public string Name { get; set; } = "";
+
+        [Required(ErrorMessage = "Введите email"), StringLength(255)]
+        [EmailAddress(ErrorMessage = "Некорректный email")]
+        [RegularExpression(@"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$", ErrorMessage = "В email должен быть домен, например name@example.com")]
+        public string Email { get; set; } = "";
+
+        [Required(ErrorMessage = "Введите телефон"), StringLength(20)]
+        [RegularExpression(@"^[0-9]{7,15}$", ErrorMessage = "Телефон: только цифры, от 7 до 15 (без +, пробелов и скобок)")]
+        public string Phone { get; set; } = "";
+
+        [NotInFuture(ErrorMessage = "Дата рождения не может быть позже сегодняшней даты")]
+        public DateOnly? BirthDate { get; set; }
+
+        [Required(ErrorMessage = "Введите пароль"), MinLength(6, ErrorMessage = "Пароль минимум 6 символов")]
+        public string Password { get; set; } = "";
+
+        [Compare(nameof(Password), ErrorMessage = "Пароли не совпадают")]
+        public string Confirm { get; set; } = "";
+    }
+}

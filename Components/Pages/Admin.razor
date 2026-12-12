@@ -1,0 +1,50 @@
+@page "/admin"
+@attribute [Authorize(Roles = "Admin")]
+@inject AuthenticationStateProvider AuthProvider
+
+<PageTitle>Админ-панель</PageTitle>
+<h1>Панель администратора</h1>
+
+@if (!allowed)
+{
+    <p class="error">Нет доступа. <a href="/login">Войти</a></p>
+}
+else
+{
+    <p class="muted">Здравствуйте, @name. Выберите раздел:</p>
+
+    <div class="admin-menu">
+        @foreach (var item in AdminMenu.Items)
+        {
+            @if (item.Href is not null)
+            {
+                <a class="admin-tile" href="@item.Href">
+                    <span class="ico">@item.Icon</span>
+                    <b>@item.Title</b>
+                    <small>@item.Description</small>
+                </a>
+            }
+            else
+            {
+                <div class="admin-tile soon" title="Раздел появится позже">
+                    <span class="ico">@item.Icon</span>
+                    <b>@item.Title</b>
+                    <small>@item.Description</small>
+                    <span class="badge">Скоро</span>
+                </div>
+            }
+        }
+    </div>
+}
+
+@code {
+    bool allowed;
+    string name = "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+        allowed = user.IsInRole("Admin");
+        name = user.Identity?.Name ?? "";
+    }
+}

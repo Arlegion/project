@@ -1,0 +1,175 @@
+@page "/admin/discounts"
+@attribute [Authorize(Roles = "Admin")]
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inject DiscountService Discounts
+@inject AuthenticationStateProvider AuthProvider
+@using Microsoft.JSInterop
+@inject IJSRuntime JS
+
+<PageTitle>Скидки</PageTitle>
+<p><a href="/admin">← Меню администратора</a></p>
+<h1>Скидки</h1>
+
+@if (!loaded)
+{
+    <p>Загрузка…</p>
+}
+else if (!allowed)
+{
+    <p class="error">Нет доступа. <a href="/login">Войти</a></p>
+}
+else
+{
+    <div class="edit-card">
+        <h2>@(editingId is null ? "Новая скидка" : "Редактирование скидки")</h2>
+
+        <EditForm Model="Model" OnValidSubmit="Save">
+            <DataAnnotationsValidator />
+            <ValidationSummary />
+            @if (error is not null) { <p class="error">@error</p> }
+            @if (info is not null) { <p class="ok">@info</p> }
+
+            <div class="edit-grid">
+                <label>Название <InputText @bind-Value="Model.Name" disabled="@editingSystem" /></label>
+                <label>Процент, %
+                    <InputNumber @bind-Value="Model.Percent" step="0.01" min="0" max="100" ParsingErrorMessage="Процент: введите число" />
+                </label>
+                <label class="wide">Условия <InputTextArea @bind-Value="Model.Conditions" rows="2" /></label>
+            </div>
+            @if (editingSystem)
+            {
+                <small class="muted">Эта скидка применяется автоматически при записи, поэтому её название менять нельзя.</small>
+            }
+
+            <div class="edit-actions">
+                <button type="submit">@(editingId is null ? "Добавить скидку" : "Сохранить изменения")</button>
+                @if (editingId is not null)
+                {
+                    <button type="button" class="secondary" @onclick="Cancel">Отмена</button>
+                }
+            </div>
+        </EditForm>
+    </div>
+
+    <h2 class="wl-title">Все скидки</h2>
+    @if (deleteError is not null) { <p class="error">@deleteError</p> }
+
+    @if (items.Count == 0)
+    {
+        <p class="muted">Скидок пока нет.</p>
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table class="admin-table">
+                <thead><tr><th>Название</th><th>Процент</th><th>Условия</th><th>Применена в заказах</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var d in items)
+                    {
+                        <tr class="@(editingId == d.Id ? "active" : "")">
+                            <td>
+                                @d.Name
+                                @if (d.IsSystem) { <small>автоматическая</small> }
+                            </td>
+                            <td>@d.Percent.ToString("0.##")%</td>
+                            <td>@(d.Conditions ?? "—")</td>
+                            <td>@d.OrdersCount</td>
+                            <td class="actions">
+                                @if (confirmId == d.Id)
+                                {
+                                    <span>Удалить@(d.OrdersCount > 0 ? $" (в {d.OrdersCount} заказах скидка будет снята)" : "")?</span>
+                                    <button class="danger" @onclick="() => Delete(d.Id)">Да</button>
+                                    <button class="secondary" @onclick="() => confirmId = null">Нет</button>
+                                }
+                                else
+                                {
+                                    <button class="secondary" @onclick="() => Edit(d)">Изменить</button>
+                                    @if (!d.IsSystem)
+                                    {
+                                        <button class="secondary" @onclick="() => AskDelete(d.Id)">Удалить</button>
+                                    }
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+}
+
+@code {
+    DiscountModel Model = new();
+    List<DiscountRow> items = new();
+    long? editingId, confirmId;
+    bool editingSystem;
+    string? error, info, deleteError;
+    bool loaded, allowed;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+        allowed = user.IsInRole("Admin");
+        if (allowed) items = await Discounts.GetAllAsync();
+        loaded = true;
+    }
+
+    async Task Edit(DiscountRow d)
+    {
+        editingId = d.Id;
+        editingSystem = d.IsSystem;
+        error = info = deleteError = null;
+        confirmId = null;
+        Model = new DiscountModel { Name = d.Name, Percent = d.Percent, Conditions = d.Conditions };
+        await JS.InvokeVoidAsync("window.scrollTo", 0, 0);
+    }
+
+    void Cancel()
+    {
+        editingId = null;
+        editingSystem = false;
+        error = null;
+        Model = new DiscountModel();
+    }
+
+    void AskDelete(long id)
+    {
+        confirmId = id;
+        info = deleteError = null;
+    }
+
+    async Task Save()
+    {
+        error = info = deleteError = null;
+        var isNew = editingId is null;
+        var (ok, err) = await Discounts.SaveAsync(new DiscountInput(editingId, Model.Name, Model.Percent, Model.Conditions));
+        if (!ok) { error = err; return; }
+
+        info = isNew ? $"Скидка «{Model.Name.Trim()}» добавлена." : $"Изменения скидки «{Model.Name.Trim()}» сохранены.";
+        editingId = null;
+        editingSystem = false;
+        Model = new DiscountModel();
+        items = await Discounts.GetAllAsync();
+    }
+
+    async Task Delete(long id)
+    {
+        info = deleteError = null;
+        var (ok, err) = await Discounts.DeleteAsync(id);
+        if (ok) info = "Скидка удалена."; else deleteError = err;
+        confirmId = null;
+        if (editingId == id) Cancel();
+        items = await Discounts.GetAllAsync();
+    }
+
+    class DiscountModel
+    {
+        [Required(ErrorMessage = "Введите название"), StringLength(100, ErrorMessage = "Название: до 100 символов")]
+        public string Name { get; set; } = "";
+
+        [Range(0, 100, ErrorMessage = "Процент: от 0 до 100")]
+        public decimal Percent { get; set; }
+
+        public string? Conditions { get; set; }
+    }
+}

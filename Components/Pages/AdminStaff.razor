@@ -1,0 +1,299 @@
+@page "/admin/staff"
+@attribute [Authorize(Roles = "Admin")]
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inject StaffService Staff
+@inject AuthenticationStateProvider AuthProvider
+
+<PageTitle>Сотрудники</PageTitle>
+<p><a href="/admin">← Меню администратора</a></p>
+<h1>Сотрудники</h1>
+
+@if (!loaded)
+{
+    <p>Загрузка…</p>
+}
+else if (!allowed)
+{
+    <p class="error">Нет доступа. <a href="/login">Войти</a></p>
+}
+else
+{
+    @if (editingId is not null)
+    {
+        <div class="edit-card">
+            <h2>Редактирование сотрудника</h2>
+            <EditForm Model="Edit" OnValidSubmit="SaveEdit" FormName="staff-edit">
+                <DataAnnotationsValidator />
+                <ValidationSummary />
+                @if (editError is not null) { <p class="error">@editError</p> }
+
+                <div class="edit-grid">
+                    <label>Имя <InputText @bind-Value="Edit.Name" /></label>
+                    @if (!editingIsAdmin)
+                    {
+                        <label>Наценка к услугам <InputNumber @bind-Value="Edit.Markup" step="0.01" min="0" /></label>
+                    }
+                    <label>Дата начала работы <InputDate @bind-Value="Edit.HiredOn" /></label>
+                </div>
+                <small class="muted">
+                    Дата начала работы ставится автоматически при добавлении сотрудника. Здесь её можно исправить, например, для сотрудников, которые работали до появления учёта.
+                </small>
+
+                <div class="edit-actions">
+                    <button type="submit">Сохранить изменения</button>
+                    <button type="button" class="secondary" @onclick="CancelEdit">Отмена</button>
+                </div>
+            </EditForm>
+        </div>
+    }
+
+    <div class="edit-card">
+        <h2>Добавить сотрудника</h2>
+
+        <div class="wl-switch role-switch">
+            <button type="button" class="@(Model.IsAdmin ? "secondary" : "")" @onclick="() => SetRole(false)">Мастер</button>
+            <button type="button" class="@(Model.IsAdmin ? "" : "secondary")" @onclick="() => SetRole(true)">Администратор</button>
+        </div>
+
+        <EditForm Model="Model" OnValidSubmit="Save">
+            <DataAnnotationsValidator />
+            <ValidationSummary />
+            @if (error is not null) { <p class="error">@error</p> }
+            @if (info is not null) { <p class="ok">@info</p> }
+
+            <div class="edit-grid">
+                <label>Логин <InputText @bind-Value="Model.Login" autocomplete="off" /></label>
+                <label>Имя <InputText @bind-Value="Model.Name" /></label>
+                <label>Пароль <InputText type="password" @bind-Value="Model.Password" autocomplete="new-password" /></label>
+                <label>Повтор пароля <InputText type="password" @bind-Value="Model.Confirm" autocomplete="new-password" /></label>
+
+                @if (!Model.IsAdmin)
+                {
+                    <label>Профессия
+                        <InputSelect @bind-Value="Model.ProfessionId">
+                            <option value="">— выберите —</option>
+                            @foreach (var p in professions)
+                            {
+                                <option value="@p.Id">@p.Title</option>
+                            }
+                        </InputSelect>
+                    </label>
+                    <label>Наценка к услугам
+                        <InputNumber @bind-Value="Model.Markup" step="0.01" min="0" />
+                    </label>
+                }
+            </div>
+
+            @if (Model.IsAdmin)
+            {
+                <small class="muted">Администратор получает доступ к админ-панели и в записи клиентов не участвует.</small>
+            }
+            else
+            {
+                <small class="muted">Мастер появится в записи клиентов, если его профессия связана хотя бы с одной услугой.</small>
+            }
+
+            <div class="edit-actions">
+                <button type="submit">@(Model.IsAdmin ? "Добавить администратора" : "Добавить мастера")</button>
+            </div>
+        </EditForm>
+    </div>
+
+    <h2 class="wl-title">Все сотрудники</h2>
+    <p class="muted">
+        При удалении сотрудник не стирается из базы: фиксируется дата удаления, вход и запись к нему закрываются,
+        а все его заказы и даты работы сохраняются.
+    </p>
+    @if (listInfo is not null) { <p class="ok">@listInfo</p> }
+    @if (listError is not null) { <p class="error">@listError</p> }
+
+    <div class="table-wrap">
+        <table class="admin-table">
+            <thead>
+                <tr><th>Имя</th><th>Логин</th><th>Роль</th><th>Наценка</th><th>Период работы</th><th>Заказов</th><th></th></tr>
+            </thead>
+            <tbody>
+                @foreach (var s in staff)
+                {
+                    var gone = s.DismissedOn is not null;
+                    <tr class="@(gone ? "hidden-row" : "") @(editingId == s.Id ? "active" : "")">
+                        <td>
+                            @s.Name
+                            @if (gone) { <span class="badge">Удалён</span> }
+                        </td>
+                        <td>@s.Login</td>
+                        <td>
+                            @if (s.IsAdmin) { <span class="badge">Администратор</span> }
+                            else { @s.Profession }
+                        </td>
+                        <td>@(s.IsAdmin ? "—" : s.Markup.ToString("0.##"))</td>
+                        <td>@Period(s)</td>
+                        <td>@s.TotalOrders@(s.UpcomingOrders > 0 ? $" (предстоит: {s.UpcomingOrders})" : "")</td>
+                        <td class="actions">
+                            @if (confirmId == s.Id)
+                            {
+                                <span>
+                                    Удалить сотрудника?
+                                    @if (s.UpcomingOrders > 0) { <text> Предстоящие записи (@s.UpcomingOrders) сохранятся, их нужно перенести другому мастеру.</text> }
+                                </span>
+                                <button class="danger" @onclick="() => Dismiss(s.Id)">Да</button>
+                                <button class="secondary" @onclick="() => confirmId = null">Нет</button>
+                            }
+                            else
+                            {
+                                <button class="secondary" @onclick="() => StartEdit(s)">Изменить</button>
+                                @if (gone)
+                                {
+                                    <button class="secondary" @onclick="() => Restore(s.Id)">Вернуть в штат</button>
+                                }
+                                else
+                                {
+                                    <button class="secondary" @onclick="() => AskDismiss(s.Id)">Удалить</button>
+                                }
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
+
+@code {
+    StaffModel Model = new();
+    EditModel Edit = new();
+    List<StaffRow> staff = new();
+    long? editingId, confirmId;
+    bool editingIsAdmin;
+    string? editError, listInfo, listError;
+    List<ProfessionItem> professions = new();
+    string? error, info;
+    bool loaded, allowed;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+        allowed = user.IsInRole("Admin");
+        if (allowed)
+        {
+            professions = await Staff.GetMasterProfessionsAsync();
+            staff = await Staff.GetStaffAsync();
+        }
+        loaded = true;
+    }
+
+    void SetRole(bool admin)
+    {
+        Model.IsAdmin = admin;
+        error = info = null;
+    }
+
+    async Task Save()
+    {
+        error = info = null;
+        if (!Model.IsAdmin && Model.ProfessionId is null)
+        {
+            error = "Выберите профессию мастера.";
+            return;
+        }
+
+        var (ok, err) = await Staff.AddAsync(new NewStaff(
+            Model.IsAdmin, Model.Login, Model.Name, Model.Password, Model.ProfessionId, Model.Markup));
+        if (!ok) { error = err; return; }
+
+        info = $"{(Model.IsAdmin ? "Администратор" : "Мастер")} «{Model.Name.Trim()}» добавлен.";
+        Model = new StaffModel { IsAdmin = Model.IsAdmin };   // очищаем форму, выбранная роль сохраняется
+        staff = await Staff.GetStaffAsync();
+    }
+
+    static string Period(StaffRow s) => s.DismissedOn is { } d
+        ? $"{s.HiredOn:dd.MM.yyyy} — {d:dd.MM.yyyy}"
+        : $"с {s.HiredOn:dd.MM.yyyy}";
+
+    void StartEdit(StaffRow s)
+    {
+        editingId = s.Id;
+        editingIsAdmin = s.IsAdmin;
+        editError = listInfo = listError = null;
+        confirmId = null;
+        Edit = new EditModel { Name = s.Name, Markup = s.Markup, HiredOn = s.HiredOn };
+    }
+
+    void CancelEdit()
+    {
+        editingId = null;
+        editError = null;
+    }
+
+    async Task SaveEdit()
+    {
+        editError = listInfo = listError = null;
+        var (ok, err) = await Staff.UpdateAsync(new EditStaff(editingId!.Value, Edit.Name, Edit.Markup, Edit.HiredOn ?? DateOnly.FromDateTime(DateTime.Today)));
+        if (!ok) { editError = err; return; }
+
+        listInfo = $"Данные сотрудника «{Edit.Name.Trim()}» сохранены.";
+        editingId = null;
+        staff = await Staff.GetStaffAsync();
+    }
+
+    void AskDismiss(long id)
+    {
+        confirmId = id;
+        listInfo = listError = null;
+    }
+
+    async Task Dismiss(long id)
+    {
+        listInfo = listError = null;
+        var name = staff.FirstOrDefault(x => x.Id == id)?.Name;
+        var (ok, err) = await Staff.DismissAsync(id);
+        if (ok) listInfo = $"Сотрудник «{name}» удалён: дата удаления зафиксирована, заказы сохранены.";
+        else listError = err;
+        confirmId = null;
+        if (editingId == id) editingId = null;
+        staff = await Staff.GetStaffAsync();
+    }
+
+    async Task Restore(long id)
+    {
+        listInfo = listError = null;
+        var name = staff.FirstOrDefault(x => x.Id == id)?.Name;
+        if (await Staff.RestoreAsync(id)) listInfo = $"Сотрудник «{name}» возвращён в штат.";
+        else listError = "Не удалось вернуть сотрудника.";
+        staff = await Staff.GetStaffAsync();
+    }
+
+    class EditModel
+    {
+        [Required(ErrorMessage = "Введите имя"), StringLength(100, ErrorMessage = "Имя: до 100 символов")]
+        public string Name { get; set; } = "";
+
+        [Range(0, 100000, ErrorMessage = "Наценка: от 0 до 100000")]
+        public decimal Markup { get; set; }
+
+        [Required(ErrorMessage = "Укажите дату начала работы")]
+        public DateOnly? HiredOn { get; set; }
+    }
+
+    class StaffModel
+    {
+        public bool IsAdmin { get; set; }
+
+        [Required(ErrorMessage = "Введите логин"), StringLength(50, MinimumLength = 3, ErrorMessage = "Логин: 3–50 символов")]
+        public string Login { get; set; } = "";
+
+        [Required(ErrorMessage = "Введите имя"), StringLength(100)]
+        public string Name { get; set; } = "";
+
+        [Required(ErrorMessage = "Введите пароль"), MinLength(6, ErrorMessage = "Пароль минимум 6 символов")]
+        public string Password { get; set; } = "";
+
+        [Compare(nameof(Password), ErrorMessage = "Пароли не совпадают")]
+        public string Confirm { get; set; } = "";
+
+        public long? ProfessionId { get; set; }
+
+        [Range(0, 100000, ErrorMessage = "Наценка: от 0 до 100000")]
+        public decimal Markup { get; set; }
+    }
+}

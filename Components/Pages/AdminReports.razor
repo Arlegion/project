@@ -1,0 +1,109 @@
+@page "/admin/reports"
+@attribute [Authorize(Roles = "Admin")]
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inject ReportService Reports
+@inject AuthenticationStateProvider AuthProvider
+
+<PageTitle>Отчёты</PageTitle>
+<p><a href="/admin">← Меню администратора</a></p>
+<h1>Отчёты</h1>
+
+@if (!loaded)
+{
+    <p>Загрузка…</p>
+}
+else if (!allowed)
+{
+    <p class="error">Нет доступа. <a href="/login">Войти</a></p>
+}
+else
+{
+    <div class="wl-bar">
+        <div class="wl-nav">
+            <button type="button" class="secondary" @onclick="() => Shift(-1)">←</button>
+            <input type="month" value="@period.ToString("yyyy-MM")" @onchange="OnMonthChanged" />
+            <button type="button" class="secondary" @onclick="() => Shift(1)">→</button>
+        </div>
+        <label><input type="checkbox" checked="@onlyPast" @onchange="OnPastChanged" /> Только состоявшиеся записи</label>
+    </div>
+
+    <h2 class="wl-title">@MonthTitle</h2>
+
+    @if (report is null || report.OrdersCount == 0)
+    {
+        <p class="muted">За этот месяц записей нет.</p>
+    }
+    else
+    {
+        <div class="report-cards">
+            <div class="report-card"><small>Выручка за месяц</small><b>@report.Revenue.ToString("0.00")</b></div>
+            <div class="report-card"><small>Записей</small><b>@report.OrdersCount</b></div>
+            <div class="report-card"><small>Средний чек</small><b>@report.AverageCheck.ToString("0.00")</b></div>
+        </div>
+
+        <h2 class="wl-title">Самые продаваемые услуги</h2>
+        <div class="table-wrap">
+            <table class="admin-table">
+                <thead><tr><th>#</th><th>Услуга</th><th>Продано</th><th>Выручка</th></tr></thead>
+                <tbody>
+                    @{ var i = 0; var max = report.TopServices.Max(t => t.Sold); }
+                    @foreach (var t in report.TopServices)
+                    {
+                        i++;
+                        <tr>
+                            <td>@i</td>
+                            <td>
+                                @t.Name
+                                <div class="bar"><span style="width:@((t.Sold * 100 / max).ToString())%"></span></div>
+                            </td>
+                            <td>@t.Sold</td>
+                            <td>@t.Revenue.ToString("0.00")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+}
+
+@code {
+    static readonly string[] Months =
+        { "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь" };
+
+    DateTime period = new(DateTime.Today.Year, DateTime.Today.Month, 1);
+    MonthReport? report;
+    bool onlyPast, loaded, allowed;
+
+    string MonthTitle => $"{Months[period.Month - 1]} {period.Year}";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+        allowed = user.IsInRole("Admin");
+        if (allowed) await Load();
+        loaded = true;
+    }
+
+    async Task Load() => report = await Reports.GetMonthAsync(period.Year, period.Month, onlyPast);
+
+    async Task Shift(int months)
+    {
+        period = period.AddMonths(months);
+        await Load();
+    }
+
+    async Task OnMonthChanged(ChangeEventArgs e)
+    {
+        if (DateTime.TryParseExact(e.Value?.ToString(), "yyyy-MM", null, System.Globalization.DateTimeStyles.None, out var d))
+        {
+            period = new DateTime(d.Year, d.Month, 1);
+            await Load();
+        }
+    }
+
+    async Task OnPastChanged(ChangeEventArgs e)
+    {
+        onlyPast = e.Value is true;
+        await Load();
+    }
+}

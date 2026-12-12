@@ -1,0 +1,389 @@
+@page "/services"
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inject ServiceCatalog Catalog
+@inject AuthenticationStateProvider AuthProvider
+@inject OrderService Orders
+@inject ILoggerFactory LogFactory
+
+<PageTitle>Услуги</PageTitle>
+<h1>Услуги</h1>
+
+@if (!loaded)
+{
+    <p>Загрузка…</p>
+}
+else if (!allowed)
+{
+    <p class="error">Страница доступна только клиентам. <a href="/login">Войти</a></p>
+}
+else
+{
+    @if (created is not null)
+    {
+        <div class="order-box done">
+            <h3>Запись оформлена ✓</h3>
+            @foreach (var c in created)
+            {
+                <div class="order-line">
+                    <span>
+                        @c.Start.ToString("dd.MM.yyyy HH:mm") — @c.MasterName
+                        @if (c.DiscountName is not null) { <small class="muted">Скидка «@c.DiscountName» −@c.Percent.ToString("0.##")%</small> }
+                    </span>
+                    <b>@c.Total.ToString("0.00")</b>
+                </div>
+            }
+            <div class="order-total"><span>Итого к оплате<i class="nbrb-icon">&#xe901;</i></span><b>@created.Sum(c => c.Total).ToString("0.00")</b></div>
+            <button class="secondary" @onclick="NewBooking">Новая запись</button>
+        </div>
+    }
+
+    <div class="svc-layout">
+        <section>
+            <h2>1. Выберите услуги</h2>
+            @if (services!.Count == 0) { <p>Услуг пока нет.</p> }
+            @foreach (var s in services)
+            {
+                <label class="svc-item @(selected.Contains(s.Id) ? "checked" : "")">
+                    <input type="checkbox" checked="@selected.Contains(s.Id)"
+                           @onchange="e => ToggleService(s.Id, (bool)e.Value!)" />
+                    <span class="svc-info">
+                        <b>@s.Name</b>
+                        @if (!string.IsNullOrWhiteSpace(s.Description)) { <small>@s.Description</small> }
+                    </span>
+                    <span class="svc-price">
+                        @ShownPrice(s).ToString("0.00")
+                        @if (selected.Contains(s.Id) && (MasterFor(s)?.Markup ?? 0) > 0)
+                        {
+                            <small>@s.Price.ToString("0.00") + @MasterFor(s)!.Markup.ToString("0.##")</small>
+                        }
+                    </span>
+                </label>
+            }
+        </section>
+
+        <aside>
+            <div class="svc-summary">
+                <span>Выбрано: <b>@selected.Count</b></span>
+                @if (MarkupTotal > 0) { <span>Наценка мастеров: <b>+@MarkupTotal.ToString("0.00")</b> <i class="nbrb-icon">BYN</i> </span> }
+                <span>Итого: <b>@Total.ToString("0.00")</b></span>
+                @if (selected.Count > 0) { <button class="secondary" @onclick="Reset">Сбросить</button> }
+            </div>
+
+            <h2>2. Выберите мастеров</h2>
+
+            @if (selected.Count == 0)
+            {
+                <small class="muted">Сначала отметьте услуги.</small>
+            }
+            else if (Complete)
+            {
+                <p class="ok">Все услуги распределены между мастерами. Выбрать ещё мастеров нельзя.</p>
+            }
+            else if (Pending.Count > 0)
+            {
+                <p class="warn">
+                    @(chosen.Count == 0 ? "Выберите мастера" : "Нужно выбрать ещё мастера")
+                    для: @string.Join(", ", Pending.Select(s => s.Name))
+                </p>
+            }
+
+            @foreach (var x in VisibleMasters)
+            {
+                var isChosen = chosen.Contains(x.M.Id);
+                <button type="button" class="master @(isChosen ? "chosen" : "")"
+                        disabled="@(!isChosen && x.Rem == 0)"
+                        @onclick="() => ToggleMaster(x.M)">
+                    <span class="svc-info">
+                        <b>@(isChosen ? "✓ " : "")@x.M.Name</b>
+                        <small>@x.M.Profession@MarkupText(x.M)</small>
+                        @if (isChosen)
+                        {
+                            <small>Выполнит: @string.Join(", ", ServicesOf(x.M).Select(s => s.Name))</small>
+                        }
+                    </span>
+                    @if (selected.Count > 0)
+                    {
+                        <span class="badge">@(isChosen ? "выбран" : x.Rem > 0 ? $"+{x.Rem} усл." : "не нужен")</span>
+                    }
+                </button>
+            }
+
+            @if (Unserved.Count > 0)
+            {
+                <p class="warn">Нет мастера для: @string.Join(", ", Unserved.Select(s => s.Name))</p>
+            }
+        </aside>
+    </div>
+
+    @if (Complete)
+    {
+        <section class="sched">
+            <h2>3. Выберите дату и время</h2>
+            @foreach (var m in ChosenMasters)
+            {
+                var need = NeedMinutes(m);
+                var day = ActiveDay(m);
+                var slots = FreeSlots(m, day);
+                var pick = PickOf(m);
+                <div class="sched-card">
+                    <div class="sched-head">
+                        <b>@m.Name</b>
+                        <small>@m.Profession · длительность @FormatDur(need)</small>
+                    </div>
+                    <div class="days">
+                        @foreach (var d in Days)
+                        {
+                            var has = FreeSlots(m, d).Count > 0;
+                            <button type="button" class="day @(d == day ? "active" : "")"
+                                    disabled="@(!has)" @onclick="() => SetDay(m, d)">
+                                <span>@DayName(d)</span><b>@d.ToString("dd.MM")</b>
+                            </button>
+                        }
+                    </div>
+                    <div class="slots">
+                        @if (slots.Count == 0) { <small class="muted">На этот день свободного времени нет.</small> }
+                        @foreach (var t in slots)
+                        {
+                            <button type="button" class="slot @(pick == t ? "active" : "")"
+                                    @onclick="() => PickTime(m, t)">@t.ToString("HH:mm")</button>
+                        }
+                    </div>
+                    @if (pick is DateTime p)
+                    {
+                        <p class="ok">Выбрано: @p.ToString("dd.MM.yyyy HH:mm")–@p.AddMinutes(need).ToString("HH:mm")</p>
+                    }
+                </div>
+            }
+            @if (AllPicked)
+            {
+                <div class="order-box">
+                    <h3>Ваша запись</h3>
+                    @foreach (var m in ChosenMasters)
+                    {
+                        <div class="order-line">
+                            <span>@PickOf(m)!.Value.ToString("dd.MM.yyyy HH:mm") — @m.Name</span>
+                            <b>@ServicesOf(m).Sum(s => s.Price + m.Markup).ToString("0.00")</b>
+                        </div>
+                    }
+                    <div class="order-total"><span>Итого (до скидок)</span><b>@Total.ToString("0.00")</b></div>
+                    <small class="muted">Скидки (первый визит, день рождения, утренний визит) применяются автоматически при оформлении.</small>
+                    @if (orderError is not null) { <p class="error">@orderError</p> }
+                    <button @onclick="Submit" disabled="@submitting">@(submitting ? "Оформление…" : "Записаться")</button>
+                </div>
+            }
+        </section>
+    }
+}
+
+@code {
+    List<ServiceItem>? services;
+    List<MasterItem> masters = new();
+    readonly HashSet<long> selected = new();   // выбранные услуги
+    readonly List<long> chosen = new();        // выбранные мастера (в порядке выбора)
+    bool loaded, allowed, submitting;
+    long userId;
+    string? orderError;
+    List<CreatedOrder>? created;
+
+    // Рабочее время салона и шаг записи (меняйте под себя)
+    const int OpenHour = 9, CloseHour = 20, StepMinutes = 30, DaysAhead = 14;
+    static readonly System.Globalization.CultureInfo Ru = new("ru-RU");
+
+    readonly Dictionary<long, List<(DateTime Start, DateTime End)>> busy = new();  // занятость мастеров
+    readonly Dictionary<long, DateTime> picks = new();                              // выбранное время по мастерам
+    readonly Dictionary<long, DateOnly> dayOf = new();                              // открытый день по мастерам
+
+    // Мастер может выполнить услугу, если его профессия есть в списке профессий услуги
+    static bool CanDo(MasterItem m, ServiceItem s) => s.ProfessionIds.Contains(m.ProfessionId);
+
+    List<ServiceItem> SelectedServices =>
+        services?.Where(s => selected.Contains(s.Id)).ToList() ?? new();
+
+    List<MasterItem> ChosenMasters =>
+        chosen.Select(id => masters.FirstOrDefault(m => m.Id == id)).OfType<MasterItem>().ToList();
+
+    // Кто выполняет услугу: первый из выбранных мастеров, который её умеет
+    MasterItem? MasterFor(ServiceItem s) => ChosenMasters.FirstOrDefault(m => CanDo(m, s));
+
+    decimal BaseTotal => SelectedServices.Sum(s => s.Price);
+    decimal MarkupTotal => SelectedServices.Sum(s => MasterFor(s)?.Markup ?? 0);
+    decimal Total => BaseTotal + MarkupTotal;
+
+    decimal ShownPrice(ServiceItem s) =>
+        selected.Contains(s.Id) ? s.Price + (MasterFor(s)?.Markup ?? 0) : s.Price;
+
+    static string MarkupText(MasterItem m) =>
+        m.Markup > 0 ? $" · наценка +{m.Markup:0.##} за услугу" : "";
+
+    // Услуги, которые ещё не закрыты выбранными мастерами
+    List<ServiceItem> Remaining =>
+        SelectedServices.Where(s => MasterFor(s) is null).ToList();
+
+    // Выбранные услуги, которых не может выполнить ни один мастер
+    List<ServiceItem> Unserved =>
+        SelectedServices.Where(s => !masters.Any(m => CanDo(m, s))).ToList();
+
+    // Услуги, для которых ещё нужно выбрать мастера (мастера существуют)
+    List<ServiceItem> Pending
+    {
+        get
+        {
+            var unserved = Unserved.Select(s => s.Id).ToHashSet();
+            return Remaining.Where(s => !unserved.Contains(s.Id)).ToList();
+        }
+    }
+
+    // Все возможные услуги закрыты — больше выбирать нельзя
+    bool Complete => chosen.Count > 0 && Pending.Count == 0;
+
+    IEnumerable<ServiceItem> ServicesOf(MasterItem m) =>
+        SelectedServices.Where(s => MasterFor(s)?.Id == m.Id);
+
+    // Мастера: выбранные сверху, затем по числу ещё не закрытых услуг, которые они выполняют
+    List<(MasterItem M, int Matches, int Rem)> VisibleMasters
+    {
+        get
+        {
+            var sel = SelectedServices;
+            var rem = Remaining;
+            var q = masters.Select(m => (
+                M: m,
+                Matches: sel.Count(s => CanDo(m, s)),
+                Rem: rem.Count(s => CanDo(m, s))));
+            if (sel.Count > 0) q = q.Where(x => x.Matches > 0);
+            return q.OrderByDescending(x => chosen.Contains(x.M.Id))
+                    .ThenByDescending(x => x.Rem)
+                    .ThenByDescending(x => x.Matches)
+                    .ThenBy(x => x.M.Name).ToList();
+        }
+    }
+
+    // ===== Выбор свободной даты и времени =====
+    List<DateOnly> Days =>
+        Enumerable.Range(0, DaysAhead).Select(i => DateOnly.FromDateTime(DateTime.Today).AddDays(i)).ToList();
+
+    int NeedMinutes(MasterItem m) => ServicesOf(m).Sum(s => s.Duration);
+
+    DateTime? PickOf(MasterItem m) => picks.TryGetValue(m.Id, out var t) ? t : null;
+
+    bool AllPicked => ChosenMasters.Count > 0 && ChosenMasters.All(m => picks.ContainsKey(m.Id));
+
+    DateOnly ActiveDay(MasterItem m) =>
+        dayOf.TryGetValue(m.Id, out var d) ? d : Days.FirstOrDefault(x => FreeSlots(m, x).Count > 0, Days[0]);
+
+    // Свободные начала записи мастера в день: не занято им самим и не пересекается
+    // со временем, которое клиент уже выбрал у других мастеров
+    List<DateTime> FreeSlots(MasterItem m, DateOnly day)
+    {
+        var need = TimeSpan.FromMinutes(NeedMinutes(m));
+        var intervals = new List<(DateTime Start, DateTime End)>();
+        if (busy.TryGetValue(m.Id, out var b)) intervals.AddRange(b);
+        foreach (var other in ChosenMasters.Where(o => o.Id != m.Id))
+            if (picks.TryGetValue(other.Id, out var st))
+                intervals.Add((st, st.AddMinutes(NeedMinutes(other))));
+
+        var result = new List<DateTime>();
+        var end = day.ToDateTime(new TimeOnly(CloseHour, 0));
+        var earliest = DateTime.Now.AddMinutes(30);
+        for (var t = day.ToDateTime(new TimeOnly(OpenHour, 0)); t + need <= end; t = t.AddMinutes(StepMinutes))
+            if (t >= earliest && !intervals.Any(i => t < i.End && t + need > i.Start))
+                result.Add(t);
+        return result;
+    }
+
+    void SetDay(MasterItem m, DateOnly d) => dayOf[m.Id] = d;
+
+    void PickTime(MasterItem m, DateTime t)
+    {
+        if (picks.TryGetValue(m.Id, out var cur) && cur == t) picks.Remove(m.Id);
+        else picks[m.Id] = t;
+    }
+
+    static string DayName(DateOnly d) => d.ToString("ddd", Ru);
+
+    static string FormatDur(int min) =>
+        min >= 60 ? $"{min / 60} ч" + (min % 60 > 0 ? $" {min % 60} мин" : "") : $"{min} мин";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+        allowed = user.IsInRole("User") && long.TryParse(user.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out userId);           // только клиент
+        if (allowed)
+        {
+            services = await Catalog.GetAllAsync();
+            masters = await Catalog.GetMastersAsync(forClients: true);
+        }
+        loaded = true;
+    }
+
+    void ToggleService(long id, bool on)
+    {
+        if (on) selected.Add(id); else selected.Remove(id);
+
+        // Убираем мастеров, которым больше не достаётся ни одной выбранной услуги
+        var sel = SelectedServices;
+        var drop = chosen.Where(mid => !sel.Any(s => MasterFor(s)?.Id == mid)).ToList();
+        foreach (var mid in drop) chosen.Remove(mid);
+        picks.Clear();   // длительность изменилась — время выбирается заново
+    }
+
+    async Task ToggleMaster(MasterItem m)
+    {
+        picks.Clear();
+        if (chosen.Contains(m.Id)) { chosen.Remove(m.Id); return; }
+
+        // Можно выбрать, только если мастер закрывает хотя бы одну ещё не закрытую услугу
+        if (Remaining.Any(s => CanDo(m, s)))
+        {
+            chosen.Add(m.Id);
+            busy[m.Id] = await Catalog.GetBusyAsync(m.Id, DateTime.Today, DateTime.Today.AddDays(DaysAhead));
+        }
+    }
+
+    async Task Submit()
+    {
+        if (submitting || !AllPicked) return;
+        submitting = true;
+        orderError = null;
+        try
+        {
+            var list = ChosenMasters.Select(m => new NewOrder(
+                m.Id, m.Name, picks[m.Id], NeedMinutes(m),
+                ServicesOf(m).Select(s => new NewOrderLine(s.Id, s.Price, m.Markup)).ToList())).ToList();
+
+            var result = await Orders.CreateAsync(userId, list);
+            if (result.Ok)
+            {
+                created = result.Created;
+                selected.Clear();
+                chosen.Clear();
+                picks.Clear();
+                dayOf.Clear();
+            }
+            else
+            {
+                orderError = result.Error;
+                picks.Clear();
+                foreach (var m in ChosenMasters)
+                    busy[m.Id] = await Catalog.GetBusyAsync(m.Id, DateTime.Today, DateTime.Today.AddDays(DaysAhead));
+            }
+        }
+        catch (Exception ex)
+        {
+            LogFactory.CreateLogger("Orders").LogError(ex, "Ошибка оформления записи");
+            orderError = "Не удалось оформить запись. Попробуйте ещё раз.";
+        }
+        finally { submitting = false; }
+    }
+
+    void NewBooking() => created = null;
+
+    void Reset()
+    {
+        selected.Clear();
+        chosen.Clear();
+        picks.Clear();
+        dayOf.Clear();
+        orderError = null;
+    }
+}

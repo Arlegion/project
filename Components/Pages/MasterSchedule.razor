@@ -1,0 +1,175 @@
+@page "/master"
+@attribute [Authorize(Roles = "Employee")]
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@implements IDisposable
+@inject MasterScheduleService Schedule
+
+<PageTitle>Мой график</PageTitle>
+
+@if (!loaded)
+{
+    <p>Загрузка…</p>
+}
+else if (day is null)
+{
+    <p class="error">Не удалось загрузить график. <a href="/login">Войти заново</a></p>
+}
+else
+{
+    var now = DateTime.Now;
+    var appts = day.Appointments.OrderBy(a => a.Start).ToList();
+    var busy = WorkloadService.BusyMinutes(appts, day.Date);
+    var pct = Math.Min(100, busy * 100 / WorkloadService.WorkMinutesPerDay);
+    var next = appts.FirstOrDefault(a => a.Start > now);
+    var current = appts.FirstOrDefault(a => a.Start <= now && now < a.End);
+    var free = FreeWindows(appts, now);
+
+    <section class="cab-hero">
+        <div class="cab-avatar">@Initial</div>
+        <div class="cab-who">
+            <h1>Мой график на сегодня</h1>
+            <span>@day.Name@(day.Profession.Length > 0 ? " · " + day.Profession : "")</span>
+            <div class="cab-contacts"><span>@DateTitle</span></div>
+        </div>
+        <button type="button" class="ms-refresh" @onclick="Refresh">Обновить</button>
+    </section>
+
+    <section class="cab-stats">
+        <div><b>@appts.Count</b><small>записей сегодня</small></div>
+        <div><b>@Hours(busy)</b><small>занято из @(WorkloadService.WorkMinutesPerDay / 60) ч рабочего дня</small></div>
+        <div><b>@pct%</b><small>загрузка</small></div>
+        <div>
+            <b>@(current is not null ? "Сейчас" : next is not null ? next.Start.ToString("HH:mm") : "—")</b>
+            <small>@(current is not null ? "идёт приём" : "следующая запись")</small>
+        </div>
+    </section>
+
+    <div class="bar ms-load"><span style="width:@(pct)%"></span></div>
+    <small class="muted">Рабочий день @(WorkloadService.OpenHour):00–@(WorkloadService.CloseHour):00</small>
+
+    <h2 class="cab-title">Записи на сегодня</h2>
+    @if (appts.Count == 0)
+    {
+        <div class="cab-empty"><p>На сегодня записей нет.</p></div>
+    }
+    else
+    {
+        @foreach (var a in appts)
+        {
+            var state = a.End <= now ? "done" : a.Start <= now ? "now" : a == next ? "next" : "later";
+            <article class="ms-item ms-@state">
+                <div class="ms-time">
+                    <b>@a.Start.ToString("HH:mm")</b>
+                    <small>до @a.End.ToString("HH:mm")</small>
+                </div>
+                <div class="ms-body">
+                    <div class="ms-head">
+                        <b>@a.Client</b>
+                        <span class="ms-chip">@StateLabel(state)</span>
+                    </div>
+                    <div class="ms-services">@(a.Services.Length > 0 ? a.Services : "Услуги не указаны")</div>
+                    <small class="muted">@((int)(a.End - a.Start).TotalMinutes) мин · @a.Total.ToString("0.00")</small>
+                </div>
+            </article>
+        }
+    }
+
+    <h2 class="cab-title">Свободное время сегодня</h2>
+    @if (free.Count == 0)
+    {
+        <p class="muted">Свободных окон от 30 минут до конца рабочего дня нет.</p>
+    }
+    else
+    {
+        <div class="ms-free">
+            @foreach (var w in free)
+            {
+                <span>@w.From.ToString("HH:mm")–@w.To.ToString("HH:mm")</span>
+            }
+        </div>
+    }
+}
+
+@code {
+    static readonly System.Globalization.CultureInfo Ru = new("ru-RU");
+
+    MasterDay? day;
+    bool loaded;
+    Timer? timer;
+
+    string Initial => string.IsNullOrWhiteSpace(day?.Name) ? "?" : day!.Name.Trim()[..1].ToUpper();
+
+    string DateTitle
+    {
+        get
+        {
+            var text = DateTime.Today.ToString("dddd, d MMMM", Ru);
+            return text.Length > 0 ? char.ToUpper(text[0]) + text[1..] : text;
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        await Load();
+        loaded = true;
+
+        // Раз в минуту обновляем данные, чтобы статусы записей и свободное время были актуальны
+        timer = new Timer(async _ =>
+        {
+            try
+            {
+                await InvokeAsync(async () =>
+                {
+                    await Load();
+                    StateHasChanged();
+                });
+            }
+            catch (Exception) { /* соединение закрыто или временная ошибка: попробуем в следующий раз */ }
+        }, null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
+    }
+
+    async Task Load()
+    {
+        try { day = await Schedule.GetTodayAsync(); }
+        catch (UnauthorizedAccessException) { day = null; }
+    }
+
+    async Task Refresh() => await Load();
+
+    static string Hours(int minutes) => minutes % 60 == 0 ? $"{minutes / 60} ч" : $"{minutes / 60} ч {minutes % 60} мин";
+
+    static string StateLabel(string state) => state switch
+    {
+        "done" => "Завершена",
+        "now" => "Идёт сейчас",
+        "next" => "Следующая",
+        _ => "Впереди"
+    };
+
+    // Свободные окна от текущего момента до конца рабочего дня (не короче 30 минут)
+    static List<(DateTime From, DateTime To)> FreeWindows(List<WorkloadAppointment> appts, DateTime now)
+    {
+        var result = new List<(DateTime From, DateTime To)>();
+        var open = now.Date.AddHours(WorkloadService.OpenHour);
+        var close = now.Date.AddHours(WorkloadService.CloseHour);
+        var cursor = now > open ? now : open;
+        if (cursor >= close) return result;
+
+        void Add(DateTime from, DateTime to)
+        {
+            if ((to - from).TotalMinutes >= 30) result.Add((from, to));
+        }
+
+        foreach (var a in appts)
+        {
+            if (a.End <= cursor) continue;
+            if (a.Start > cursor) Add(cursor, a.Start < close ? a.Start : close);
+            cursor = a.End;
+            if (cursor >= close) break;
+        }
+        if (cursor < close) Add(cursor, close);
+        return result;
+    }
+
+    public void Dispose() => timer?.Dispose();
+}

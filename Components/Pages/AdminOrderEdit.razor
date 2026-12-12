@@ -1,0 +1,159 @@
+@page "/admin/orders/{Id:long}"
+@attribute [Authorize(Roles = "Admin")]
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inject AdminOrderService Orders
+@inject ServiceCatalog Catalog
+@inject AuthenticationStateProvider AuthProvider
+@inject NavigationManager Nav
+@inject ILoggerFactory LogFactory
+
+<PageTitle>Редактирование заказа</PageTitle>
+<h1>Редактирование заказа №@Id</h1>
+
+@if (!loaded)
+{
+    <p>Загрузка…</p>
+}
+else if (!allowed)
+{
+    <p class="error">Нет доступа. <a href="/login">Войти</a></p>
+}
+else if (data is null)
+{
+    <p class="error">Заказ не найден.</p>
+    <p><a href="/admin/orders">← К списку заказов</a></p>
+}
+else
+{
+    <div class="edit-card">
+        <p>Клиент: <b>@data.UserName</b> <small class="muted">@data.UserLogin</small></p>
+
+        <div class="edit-grid">
+            <label>Мастер
+                <select @bind="employeeId">
+                    <option value="0">— выберите мастера —</option>
+                    @foreach (var m in masters.Where(m => !m.Dismissed || m.Id == data?.EmployeeId))
+                    {
+                        <option value="@m.Id">@m.Name (@m.Profession@MarkupText(m))</option>
+                    }
+                </select>
+            </label>
+
+            <label>Дата и время
+                <input type="datetime-local" value="@StartText" @onchange="OnStart" />
+            </label>
+
+            <label>Скидка
+                <select @bind="discountId">
+                    <option value="">Без скидки</option>
+                    @foreach (var d in discounts)
+                    {
+                        <option value="@d.Id">@d.Name (@d.Percent.ToString("0.##")%)</option>
+                    }
+                </select>
+            </label>
+        </div>
+
+        <h2>Услуги</h2>
+        @foreach (var s in services)
+        {
+            <label class="svc-item @(chosen.Contains(s.Id) ? "checked" : "")">
+                <input type="checkbox" checked="@chosen.Contains(s.Id)"
+                       @onchange="e => ToggleService(s.Id, (bool)e.Value!)" />
+                <span class="svc-info">
+                    <b>@s.Name</b>
+                    @if (!CanDo(s)) { <small class="warn">Выбранный мастер не выполняет эту услугу</small> }
+                </span>
+                <span class="svc-price">@LinePrice(s).ToString("0.00")</span>
+            </label>
+        }
+
+        <div class="order-total"><span>Итого (цены пересчитываются по текущему прайсу)</span><b>@Total.ToString("0.00")</b></div>
+
+        @if (error is not null) { <p class="error">@error</p> }
+
+        <div class="edit-actions">
+            <button @onclick="Save" disabled="@saving">@(saving ? "Сохранение…" : "Сохранить")</button>
+            <a class="btn-link" href="/admin/orders">Отмена</a>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public long Id { get; set; }
+
+    AdminOrder? data;
+    List<ServiceItem> services = new();
+    List<MasterItem> masters = new();
+    List<DiscountItem> discounts = new();
+    readonly HashSet<long> chosen = new();
+    long employeeId;
+    long? discountId;
+    DateTime start;
+    bool loaded, allowed, saving;
+    string? error;
+
+    string StartText => start.ToString("yyyy-MM-ddTHH:mm");
+
+    MasterItem? Master => masters.FirstOrDefault(m => m.Id == employeeId);
+    decimal Percent => discountId is long id ? discounts.FirstOrDefault(d => d.Id == id)?.Percent ?? 0 : 0;
+
+    decimal LinePrice(ServiceItem s) => Math.Round((s.Price + (Master?.Markup ?? 0)) * (100 - Percent) / 100, 2);
+    decimal Total => services.Where(s => chosen.Contains(s.Id)).Sum(LinePrice);
+    bool CanDo(ServiceItem s) => Master is null || s.ProfessionIds.Contains(Master.ProfessionId);
+
+    static string MarkupText(MasterItem m) => m.Markup > 0 ? $", +{m.Markup:0.##}" : "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+        allowed = user.IsInRole("Admin");
+        if (allowed)
+        {
+            services = await Catalog.GetAllAsync(includeHidden: true);
+            masters = await Catalog.GetMastersAsync(includeDismissed: true);
+            discounts = await Orders.GetDiscountsAsync();
+            data = await Orders.GetOrderAsync(Id);
+            if (data is not null)
+            {
+                employeeId = data.EmployeeId ?? 0;
+                discountId = data.DiscountId;
+                start = data.Start;
+                foreach (var l in data.Lines) chosen.Add(l.ServiceId);
+            }
+        }
+        loaded = true;
+    }
+
+    void OnStart(ChangeEventArgs e)
+    {
+        if (DateTime.TryParse(e.Value?.ToString(), System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var d))
+            start = d;
+    }
+
+    void ToggleService(long id, bool on)
+    {
+        if (on) chosen.Add(id); else chosen.Remove(id);
+    }
+
+    async Task Save()
+    {
+        error = null;
+        if (employeeId == 0) { error = "Выберите мастера."; return; }
+
+        saving = true;
+        try
+        {
+            var (ok, err) = await Orders.UpdateAsync(new UpdateOrder(Id, employeeId, start, discountId, chosen.ToList()));
+            if (ok) Nav.NavigateTo("/admin/orders");
+            else error = err;
+        }
+        catch (Exception ex)
+        {
+            LogFactory.CreateLogger("Admin").LogError(ex, "Ошибка сохранения заказа");
+            error = "Не удалось сохранить заказ. Попробуйте ещё раз.";
+        }
+        finally { saving = false; }
+    }
+}
