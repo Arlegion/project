@@ -1,0 +1,48 @@
+@inject Microsoft.AspNetCore.Hosting.IWebHostEnvironment Env
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#12201b" />
+    <script src="/theme.js?v=@ThemeVersion"></script>
+    <base href="/" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Alegreya:wght@500;700&family=Golos+Text:wght@400;500;600&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="app.css?v=@CssVersion" />
+    <HeadOutlet />
+</head>
+<body class="@(background is null ? null : "has-bg")" style="@(background is null ? null : $"--bg-image:url('{background}')")">
+    <Routes />
+    <script src="_framework/blazor.web.js"></script>
+    <script src="nav.js?v=@JsVersion"></script>
+</body>
+</html>
+
+@code {
+    string CssVersion => Version("app.css");
+    string JsVersion => Version("nav.js");
+    string ThemeVersion => Version("theme.js");
+
+    // Фото на заднем плане: файл wwwroot/img/background.jpg (или .jpeg, .webp, .png). Если файла нет, фон остаётся однотонным.
+    string? background => FindBackground();
+
+    string? FindBackground()
+    {
+        foreach (var ext in new[] { ".jpg", ".jpeg", ".webp", ".png" })
+        {
+            var file = "img/background" + ext;
+            var path = Path.Combine(Env.WebRootPath, "img", "background" + ext);
+            if (File.Exists(path)) return $"/{file}?v={File.GetLastWriteTimeUtc(path).Ticks}";
+        }
+        return null;
+    }
+
+    // Меняется при каждом изменении файла, поэтому браузер всегда берёт свежую версию
+    string Version(string file)
+    {
+        var path = Path.Combine(Env.WebRootPath, file);
+        return File.Exists(path) ? File.GetLastWriteTimeUtc(path).Ticks.ToString() : "0";
+    }
+}

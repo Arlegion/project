@@ -1,0 +1,99 @@
+@page "/admin/orders"
+@attribute [Authorize(Roles = "Admin")]
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inject AdminOrderService Orders
+@inject AuthenticationStateProvider AuthProvider
+
+<PageTitle>Заказы</PageTitle>
+<p><a href="/admin">← Меню администратора</a></p>
+<h1>Заказы</h1>
+
+@if (!loaded)
+{
+    <p>Загрузка…</p>
+}
+else if (!allowed)
+{
+    <p class="error">Нет доступа. <a href="/login">Войти</a></p>
+}
+else
+{
+    <div class="admin-bar">
+        <input type="text" placeholder="Поиск: клиент, логин, мастер или услуга" @bind="search" @bind:event="oninput" />
+        <label><input type="checkbox" @bind="upcoming" /> Только предстоящие</label>
+    </div>
+
+    @if (!Filtered.Any())
+    {
+        <p class="muted">Заказов не найдено.</p>
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table class="admin-table">
+                <thead>
+                    <tr><th>№</th><th>Дата и время</th><th>Клиент</th><th>Мастер</th><th>Услуги</th><th>Скидка</th><th>Сумма</th><th></th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var o in Filtered)
+                    {
+                        <tr>
+                            <td>@o.Id</td>
+                            <td>@o.Start.ToString("dd.MM.yyyy HH:mm")</td>
+                            <td>@o.UserName<small>@o.UserLogin</small></td>
+                            <td>@(o.EmployeeName ?? "—")</td>
+                            <td>@string.Join(", ", o.Lines.Select(l => l.Name))</td>
+                            <td>@(o.DiscountName is null ? "—" : $"{o.DiscountName} −{o.Percent:0.##}%")</td>
+                            <td>@o.Total.ToString("0.00")</td>
+                            <td class="actions">
+                                @if (confirmId == o.Id)
+                                {
+                                    <span>Удалить?</span>
+                                    <button class="danger" @onclick="() => Delete(o.Id)">Да</button>
+                                    <button class="secondary" @onclick="() => confirmId = null">Нет</button>
+                                }
+                                else
+                                {
+                                    <a class="btn-link" href="/admin/orders/@o.Id">Изменить</a>
+                                    <button class="secondary" @onclick="() => confirmId = o.Id">Удалить</button>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+}
+
+@code {
+    List<AdminOrder> orders = new();
+    string search = "";
+    bool upcoming, loaded, allowed;
+    long? confirmId;
+
+    IEnumerable<AdminOrder> Filtered => orders.Where(o =>
+        (!upcoming || o.Start >= DateTime.Now) && (string.IsNullOrWhiteSpace(search) || Matches(o)));
+
+    bool Matches(AdminOrder o)
+    {
+        var q = search.Trim();
+        return new[] { o.UserName, o.UserLogin, o.EmployeeName ?? "", string.Join(" ", o.Lines.Select(l => l.Name)) }
+            .Any(x => x.Contains(q, StringComparison.OrdinalIgnoreCase));
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+        allowed = user.IsInRole("Admin");
+        if (allowed) orders = await Orders.GetOrdersAsync();
+        loaded = true;
+    }
+
+    async Task Delete(long id)
+    {
+        await Orders.DeleteAsync(id);
+        confirmId = null;
+        orders = await Orders.GetOrdersAsync();
+    }
+}

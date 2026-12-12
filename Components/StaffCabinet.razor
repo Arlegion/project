@@ -1,0 +1,207 @@
+@inject StaffCabinetService Cabinet
+@inject ReportService Reports
+
+@if (!loaded)
+{
+    <p>Загрузка…</p>
+}
+else if (data is null)
+{
+    <p class="error">Не удалось загрузить данные. <a href="/login">Войти заново</a></p>
+}
+else
+{
+    <section class="cab-hero">
+        <div class="cab-avatar">@Initial</div>
+        <div class="cab-who">
+            <h1>@data.Profile.Name</h1>
+            <span>@@@data.Profile.Login</span>
+            <div class="cab-contacts">
+                <span>@(data.Profile.IsAdmin ? "Администратор" : data.Profile.Profession)</span>
+            </div>
+        </div>
+        @if (data.Profile.IsAdmin)
+        {
+            <a class="cab-book" href="/admin/reports">Отчёты</a>
+        }
+        else
+        {
+            <a class="cab-book" href="/master">График на сегодня</a>
+        }
+    </section>
+
+    @if (data.Stats is { } st)
+    {
+        <section class="cab-stats">
+            <div><b>@st.Today</b><small>записей сегодня</small></div>
+            <div><b>@st.Upcoming</b><small>предстоящих записей</small></div>
+            <div><b>@st.Clients</b><small>клиентов</small></div>
+            <div><b>@st.Masters</b><small>мастеров</small></div>
+            <div>
+                <b>@(st.Services - st.HiddenServices)</b>
+                <small>услуг в каталоге@(st.HiddenServices > 0 ? $" (скрыто: {st.HiddenServices})" : "")</small>
+            </div>
+        </section>
+
+        <div class="cab-reporthead">
+            <h2 class="cab-title">Статистика за месяц</h2>
+            <a href="/admin/reports">Подробные отчёты →</a>
+        </div>
+        <div class="wl-bar">
+            <div class="wl-nav">
+                <button type="button" class="secondary" @onclick="() => Shift(-1)">←</button>
+                <input type="month" value="@period.ToString("yyyy-MM")" @onchange="OnMonthChanged" />
+                <button type="button" class="secondary" @onclick="() => Shift(1)">→</button>
+            </div>
+            <label><input type="checkbox" checked="@onlyPast" @onchange="OnPastChanged" /> Только состоявшиеся записи</label>
+        </div>
+        <h3 class="cab-month">@MonthTitle</h3>
+
+        @if (report is null || report.OrdersCount == 0)
+        {
+            <p class="muted">За этот месяц записей нет.</p>
+        }
+        else
+        {
+            <div class="report-cards">
+                <div class="report-card"><small>Выручка за месяц</small><b>@report.Revenue.ToString("0.00")</b></div>
+                <div class="report-card"><small>Записей</small><b>@report.OrdersCount</b></div>
+                <div class="report-card"><small>Средний чек</small><b>@report.AverageCheck.ToString("0.00")</b></div>
+            </div>
+
+            <h3 class="cab-month">Самые продаваемые услуги</h3>
+            <div class="table-wrap">
+                <table class="admin-table">
+                    <thead><tr><th>#</th><th>Услуга</th><th>Продано</th><th>Выручка</th></tr></thead>
+                    <tbody>
+                        @{ var i = 0; var max = report.TopServices.Max(t => t.Sold); }
+                        @foreach (var t in report.TopServices)
+                        {
+                            i++;
+                            <tr>
+                                <td>@i</td>
+                                <td>
+                                    @t.Name
+                                    <div class="bar"><span style="width:@((t.Sold * 100 / max).ToString())%"></span></div>
+                                </td>
+                                <td>@t.Sold</td>
+                                <td>@t.Revenue.ToString("0.00")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    }
+
+    <h2 class="cab-title">@(data.Profile.IsAdmin ? "Ближайшие записи в салоне" : "Ваши ближайшие записи")</h2>
+    @if (data.Upcoming.Count == 0)
+    {
+        <p class="muted">Предстоящих записей нет.</p>
+    }
+    else
+    {
+        <div class="cab-history">
+            @foreach (var a in data.Upcoming)
+            {
+                <div class="cab-hrow">
+                    <div>
+                        <b>@a.Start.ToString("dd.MM.yyyy HH:mm")</b>
+                        <small>@(data.Profile.IsAdmin ? (a.MasterName ?? "—") : a.ClientName)</small>
+                    </div>
+                    <div class="cab-hsvc">
+                        @if (data.Profile.IsAdmin) { <span>@a.ClientName · </span> }@a.Services
+                    </div>
+                    <div class="cab-htotal">@a.Total.ToString("0.00")</div>
+                </div>
+            }
+        </div>
+    }
+
+    <h2 class="cab-title">Безопасность</h2>
+    <div class="edit-card">
+        <h3>Смена пароля</h3>
+        <EditForm Model="Pwd" OnValidSubmit="ChangePassword" FormName="staff-password">
+            <DataAnnotationsValidator />
+            <ValidationSummary />
+            @if (pwdError is not null) { <p class="error">@pwdError</p> }
+            @if (pwdInfo is not null) { <p class="ok">@pwdInfo</p> }
+            <div class="edit-grid">
+                <label>Текущий пароль <InputText type="password" @bind-Value="Pwd.Current" autocomplete="current-password" /></label>
+                <label>Новый пароль <InputText type="password" @bind-Value="Pwd.New" autocomplete="new-password" /></label>
+                <label>Повторите новый пароль <InputText type="password" @bind-Value="Pwd.Confirm" autocomplete="new-password" /></label>
+            </div>
+            <div class="edit-actions">
+                <button type="submit" disabled="@busy">Сменить пароль</button>
+            </div>
+        </EditForm>
+    </div>
+}
+
+@code {
+    static readonly string[] Months =
+        { "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь" };
+
+    StaffCabinetData? data;
+    DateTime period = new(DateTime.Today.Year, DateTime.Today.Month, 1);
+    MonthReport? report;
+    bool onlyPast;
+    string MonthTitle => $"{Months[period.Month - 1]} {period.Year}";
+    PasswordModel Pwd = new();
+    bool loaded, busy;
+    string? pwdError, pwdInfo;
+
+    string Initial => string.IsNullOrWhiteSpace(data?.Profile.Name) ? "?" : data!.Profile.Name.Trim()[..1].ToUpper();
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            data = await Cabinet.GetAsync();
+            if (data?.Profile.IsAdmin == true) await LoadReport();
+        }
+        catch (UnauthorizedAccessException) { data = null; }
+        loaded = true;
+    }
+
+    async Task LoadReport() => report = await Reports.GetMonthAsync(period.Year, period.Month, onlyPast);
+
+    async Task Shift(int months)
+    {
+        period = period.AddMonths(months);
+        await LoadReport();
+    }
+
+    async Task OnMonthChanged(ChangeEventArgs e)
+    {
+        if (DateTime.TryParseExact(e.Value?.ToString(), "yyyy-MM", null, System.Globalization.DateTimeStyles.None, out var d))
+        {
+            period = new DateTime(d.Year, d.Month, 1);
+            await LoadReport();
+        }
+    }
+
+    async Task OnPastChanged(ChangeEventArgs e)
+    {
+        onlyPast = e.Value is true;
+        await LoadReport();
+    }
+
+    async Task ChangePassword()
+    {
+        busy = true;
+        pwdError = pwdInfo = null;
+        var (ok, err) = await Cabinet.ChangePasswordAsync(Pwd.Current, Pwd.New);
+        if (ok) { pwdInfo = "Пароль изменён."; Pwd = new PasswordModel(); }
+        else pwdError = err;
+        busy = false;
+    }
+
+    class PasswordModel
+    {
+        [Required(ErrorMessage = "Введите текущий пароль")] public string Current { get; set; } = "";
+        [Required(ErrorMessage = "Введите новый пароль"), MinLength(6, ErrorMessage = "Новый пароль: минимум 6 символов")]
+        public string New { get; set; } = "";
+        [Compare(nameof(New), ErrorMessage = "Пароли не совпадают")] public string Confirm { get; set; } = "";
+    }
+}

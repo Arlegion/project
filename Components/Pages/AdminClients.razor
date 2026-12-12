@@ -1,0 +1,217 @@
+@page "/admin/clients"
+@attribute [Authorize(Roles = "Admin")]
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inject ClientService Clients
+@inject AuthenticationStateProvider AuthProvider
+@using Microsoft.JSInterop
+@inject IJSRuntime JS
+
+<PageTitle>Клиенты</PageTitle>
+<p><a href="/admin">← Меню администратора</a></p>
+<h1>Клиенты</h1>
+
+@if (!loaded)
+{
+    <p>Загрузка…</p>
+}
+else if (!allowed)
+{
+    <p class="error">Нет доступа. <a href="/login">Войти</a></p>
+}
+else
+{
+    @if (info is not null) { <p class="ok">@info</p> }
+
+    @if (editingId is not null)
+    {
+        <div class="edit-card">
+            <h2>Редактирование клиента</h2>
+            <EditForm Model="Model" OnValidSubmit="Save">
+                <DataAnnotationsValidator />
+                <ValidationSummary />
+                @if (error is not null) { <p class="error">@error</p> }
+
+                <div class="edit-grid">
+                    <label>Логин <InputText @bind-Value="Model.Login" autocomplete="off" /></label>
+                    <label>Имя <InputText @bind-Value="Model.Name" /></label>
+                    <label>Email <InputText @bind-Value="Model.Email" /></label>
+                    <label>Телефон <InputText @bind-Value="Model.Phone" /></label>
+                    <label>Дата рождения <InputDate @bind-Value="Model.Birth" /></label>
+                </div>
+                <small class="muted">Дата рождения нужна для скидки именинника.</small>
+
+                <div class="edit-actions">
+                    <button type="submit">Сохранить изменения</button>
+                    <button type="button" class="secondary" @onclick="Cancel">Отмена</button>
+                </div>
+            </EditForm>
+        </div>
+    }
+
+    <div class="admin-bar">
+        <input type="text" placeholder="Поиск: имя, логин, email или телефон" @bind="search" @bind:event="oninput" />
+    </div>
+
+    @if (!Filtered.Any())
+    {
+        <p class="muted">Клиентов не найдено.</p>
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table class="admin-table">
+                <thead>
+                    <tr><th>Клиент</th><th>Контакты</th><th>Дата рождения</th><th>Записей</th><th>Потрачено</th><th></th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var c in Filtered)
+                    {
+                        <tr class="@(editingId == c.Id ? "active" : "")">
+                            <td>@c.Name<small>@c.Login</small></td>
+                            <td>@(c.Email ?? "—")<small>@(c.Phone ?? "телефон не указан")</small></td>
+                            <td>@(c.Birth?.ToString("dd.MM.yyyy") ?? "—")</td>
+                            <td>@c.OrdersCount</td>
+                            <td>@c.Spent.ToString("0.00")</td>
+                            <td class="actions">
+                                @if (confirmId == c.Id)
+                                {
+                                    <span>Удалить@(c.OrdersCount > 0 ? $" вместе с записями ({c.OrdersCount})" : "")?</span>
+                                    <button class="danger" @onclick="() => Delete(c.Id)">Да</button>
+                                    <button class="secondary" @onclick="() => confirmId = null">Нет</button>
+                                }
+                                else
+                                {
+                                    <button class="secondary" @onclick="() => ToggleOrders(c)">@(openId == c.Id ? "Скрыть" : "Записи")</button>
+                                    <button class="secondary" @onclick="() => Edit(c)">Изменить</button>
+                                    <button class="secondary" @onclick="() => AskDelete(c.Id)">Удалить</button>
+                                }
+                            </td>
+                        </tr>
+                        @if (openId == c.Id)
+                        {
+                            <tr class="active">
+                                <td colspan="6">
+                                    @if (history.Count == 0)
+                                    {
+                                        <span class="muted">У клиента пока нет записей.</span>
+                                    }
+                                    else
+                                    {
+                                        <table class="admin-table">
+                                            <thead><tr><th>№</th><th>Дата и время</th><th>Мастер</th><th>Услуги</th><th>Скидка</th><th>Сумма</th></tr></thead>
+                                            <tbody>
+                                                @foreach (var o in history)
+                                                {
+                                                    <tr>
+                                                        <td>@o.Id</td>
+                                                        <td>@o.Start.ToString("dd.MM.yyyy HH:mm")</td>
+                                                        <td>@(o.EmployeeName ?? "—")</td>
+                                                        <td>@o.Services</td>
+                                                        <td>@(o.DiscountName is null ? "—" : $"{o.DiscountName} −{o.Percent:0.##}%")</td>
+                                                        <td>@o.Total.ToString("0.00")</td>
+                                                    </tr>
+                                                }
+                                            </tbody>
+                                        </table>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+}
+
+@code {
+    ClientModel Model = new();
+    List<ClientRow> clients = new();
+    List<ClientOrder> history = new();
+    long? editingId, confirmId, openId;
+    string search = "";
+    string? error, info;
+    bool loaded, allowed;
+
+    IEnumerable<ClientRow> Filtered => clients.Where(c =>
+        string.IsNullOrWhiteSpace(search)
+        || new[] { c.Name, c.Login, c.Email ?? "", c.Phone ?? "" }
+            .Any(x => x.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)));
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+        allowed = user.IsInRole("Admin");
+        if (allowed) clients = await Clients.GetClientsAsync();
+        loaded = true;
+    }
+
+    async Task ToggleOrders(ClientRow c)
+    {
+        if (openId == c.Id) { openId = null; return; }
+        history = await Clients.GetOrdersAsync(c.Id);
+        openId = c.Id;
+    }
+
+    async Task Edit(ClientRow c)
+    {
+        editingId = c.Id;
+        error = info = null;
+        confirmId = null;
+        Model = new ClientModel { Login = c.Login, Name = c.Name, Email = c.Email ?? "", Phone = c.Phone ?? "", Birth = c.Birth };
+        await JS.InvokeVoidAsync("window.scrollTo", 0, 0);
+    }
+
+    void Cancel()
+    {
+        editingId = null;
+        error = null;
+        Model = new ClientModel();
+    }
+
+    void AskDelete(long id)
+    {
+        confirmId = id;
+        info = null;
+    }
+
+    async Task Save()
+    {
+        error = info = null;
+        var (ok, err) = await Clients.UpdateAsync(new ClientInput(
+            editingId!.Value, Model.Login, Model.Name, Model.Email, Model.Phone, Model.Birth));
+        if (!ok) { error = err; return; }
+
+        info = $"Изменения клиента «{Model.Name.Trim()}» сохранены.";
+        editingId = null;
+        Model = new ClientModel();
+        clients = await Clients.GetClientsAsync();
+    }
+
+    async Task Delete(long id)
+    {
+        var ok = await Clients.DeleteAsync(id);
+        info = ok ? "Клиент удалён." : "Клиент не найден (возможно, уже удалён).";
+        confirmId = null;
+        if (openId == id) openId = null;
+        if (editingId == id) Cancel();
+        clients = await Clients.GetClientsAsync();
+    }
+
+    class ClientModel
+    {
+        [Required(ErrorMessage = "Введите логин"), StringLength(50, MinimumLength = 3, ErrorMessage = "Логин: 3–50 символов")]
+        public string Login { get; set; } = "";
+
+        [Required(ErrorMessage = "Введите имя"), StringLength(100, ErrorMessage = "Имя: до 100 символов")]
+        public string Name { get; set; } = "";
+
+        [Required(ErrorMessage = "Введите email"), EmailAddress(ErrorMessage = "Некорректный email")]
+        public string Email { get; set; } = "";
+
+        [StringLength(20, ErrorMessage = "Телефон: до 20 символов")]
+        public string? Phone { get; set; } = "";
+
+        public DateOnly? Birth { get; set; }
+    }
+}

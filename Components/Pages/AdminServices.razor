@@ -1,0 +1,235 @@
+@page "/admin/services"
+@attribute [Authorize(Roles = "Admin")]
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inject ServiceEditor Editor
+@inject ServiceCatalog Catalog
+@inject StaffService Staff
+@inject AuthenticationStateProvider AuthProvider
+@using Microsoft.JSInterop
+@inject IJSRuntime JS
+
+<PageTitle>Услуги</PageTitle>
+<p><a href="/admin">← Меню администратора</a></p>
+<h1>Услуги</h1>
+
+@if (!loaded)
+{
+    <p>Загрузка…</p>
+}
+else if (!allowed)
+{
+    <p class="error">Нет доступа. <a href="/login">Войти</a></p>
+}
+else
+{
+    <div class="edit-card">
+        <h2>@(editingId is null ? "Новая услуга" : "Редактирование услуги")</h2>
+
+        <EditForm Model="Model" OnValidSubmit="Save">
+            <DataAnnotationsValidator />
+            <ValidationSummary />
+            @if (error is not null) { <p class="error">@error</p> }
+            @if (info is not null) { <p class="ok">@info</p> }
+
+            <div class="edit-grid">
+                <label class="wide">Название <InputText @bind-Value="Model.Name" /></label>
+                <label>Цена
+                    <InputNumber @bind-Value="Model.Price" step="0.01" min="0" ParsingErrorMessage="Цена: введите число" />
+                </label>
+                <label>Длительность, мин
+                    <InputNumber @bind-Value="Model.Duration" step="5" min="@ServiceEditor.MinDuration" max="@ServiceEditor.MaxDuration"
+                                 ParsingErrorMessage="Длительность: введите целое число" />
+                </label>
+                <label class="wide">Описание <InputTextArea @bind-Value="Model.Description" rows="3" /></label>
+            </div>
+
+            <h4>Кто выполняет услугу</h4>
+            @if (professions.Count == 0)
+            {
+                <p class="warn">В базе нет профессий, которые можно назначить.</p>
+            }
+            <div class="prof-checks">
+                @foreach (var p in professions)
+                {
+                    <label>
+                        <input type="checkbox" checked="@Model.ProfessionIds.Contains(p.Id)"
+                               @onchange="e => ToggleProfession(p.Id, (bool)(e.Value ?? false))" />
+                        @p.Title
+                    </label>
+                }
+            </div>
+
+            <div class="edit-actions">
+                <button type="submit">@(editingId is null ? "Добавить услугу" : "Сохранить изменения")</button>
+                @if (editingId is not null)
+                {
+                    <button type="button" class="secondary" @onclick="Cancel">Отмена</button>
+                }
+            </div>
+        </EditForm>
+    </div>
+
+    <h2 class="wl-title">Прайс-лист</h2>
+    <div class="admin-bar">
+        <input type="text" placeholder="Поиск по названию или описанию" @bind="search" @bind:event="oninput" />
+        <div class="wl-switch">
+            <button type="button" class="@(view == "all" ? "" : "secondary")" @onclick="ShowAll">Все (@services.Count)</button>
+            <button type="button" class="@(view == "active" ? "" : "secondary")" @onclick="ShowActive">Активные (@ActiveCount)</button>
+            <button type="button" class="@(view == "hidden" ? "" : "secondary")" @onclick="ShowHidden">Скрытые (@HiddenCount)</button>
+        </div>
+    </div>
+
+    @if (!Filtered.Any())
+    {
+        <p class="muted">@(view == "hidden" && string.IsNullOrWhiteSpace(search) ? "Скрытых услуг нет." : view == "active" && string.IsNullOrWhiteSpace(search) ? "Активных услуг нет." : "Услуг не найдено.")</p>
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table class="admin-table">
+                <thead>
+                    <tr><th>Услуга</th><th>Цена</th><th>Длительность</th><th>Выполняют</th><th></th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var s in Filtered)
+                    {
+                        <tr class="@(editingId == s.Id ? "active" : "") @(s.IsHidden ? "hidden-row" : "")">
+                            <td>
+                                @s.Name
+                                @if (s.IsHidden) { <span class="badge">Скрыта</span> }
+                                @if (!string.IsNullOrWhiteSpace(s.Description))
+                                {
+                                    <small>@s.Description</small>
+                                }
+                            </td>
+                            <td>@s.Price.ToString("0.00")</td>
+                            <td>@s.Duration мин</td>
+                            <td>@ProfessionsText(s)</td>
+                            <td class="actions">
+                                <button class="secondary" @onclick="() => Edit(s)">Изменить</button>
+                                <button class="secondary" @onclick="() => SetHidden(s, !s.IsHidden)">@(s.IsHidden ? "Вернуть" : "Скрыть")</button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+}
+
+@code {
+    ServiceModel Model = new();
+    List<ServiceItem> services = new();
+    List<ProfessionItem> professions = new();
+    long? editingId;
+    string search = "";
+    string view = "all";   // all — все, active — только открытые для клиентов, hidden — только скрытые
+    string? error, info;
+    bool loaded, allowed;
+
+    void ShowAll() => view = "all";
+    void ShowActive() => view = "active";
+    void ShowHidden() => view = "hidden";
+
+    int ActiveCount => services.Count(s => !s.IsHidden);
+    int HiddenCount => services.Count(s => s.IsHidden);
+
+    // Сначала активные услуги, затем скрытые; внутри групп порядок прежний
+    IEnumerable<ServiceItem> Filtered => services
+        .Where(s => view == "all" || (view == "hidden") == s.IsHidden)
+        .Where(s => string.IsNullOrWhiteSpace(search)
+            || s.Name.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)
+            || (s.Description?.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase) ?? false))
+        .OrderBy(s => s.IsHidden);
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+        allowed = user.IsInRole("Admin");
+        if (allowed)
+        {
+            professions = await Staff.GetMasterProfessionsAsync();
+            services = await Catalog.GetAllAsync(includeHidden: true);
+        }
+        loaded = true;
+    }
+
+    string ProfessionsText(ServiceItem s)
+    {
+        var titles = professions.Where(p => s.ProfessionIds.Contains(p.Id)).Select(p => p.Title).ToList();
+        return titles.Count == 0 ? "—" : string.Join(", ", titles);
+    }
+
+    void ToggleProfession(long id, bool on)
+    {
+        if (on) Model.ProfessionIds.Add(id); else Model.ProfessionIds.Remove(id);
+    }
+
+    async Task Edit(ServiceItem s)
+    {
+        editingId = s.Id;
+        error = info = null;
+        Model = new ServiceModel
+        {
+            Name = s.Name,
+            Description = s.Description,
+            Price = s.Price,
+            Duration = s.Duration,
+            ProfessionIds = s.ProfessionIds.ToHashSet()
+        };
+        await JS.InvokeVoidAsync("window.scrollTo", 0, 0);   // форма вверху страницы
+    }
+
+    void Cancel()
+    {
+        editingId = null;
+        error = info = null;
+        Model = new ServiceModel();
+    }
+
+    async Task Save()
+    {
+        error = info = null;
+        if (Model.ProfessionIds.Count == 0)
+        {
+            error = "Выберите хотя бы одну профессию, которая выполняет услугу.";
+            return;
+        }
+
+        var isNew = editingId is null;
+        var (ok, err) = await Editor.SaveAsync(new ServiceInput(
+            editingId, Model.Name, Model.Description, Model.Price, Model.Duration, Model.ProfessionIds.ToList()));
+        if (!ok) { error = err; return; }
+
+        info = isNew ? $"Услуга «{Model.Name.Trim()}» добавлена." : $"Изменения услуги «{Model.Name.Trim()}» сохранены.";
+        editingId = null;
+        Model = new ServiceModel();
+        services = await Catalog.GetAllAsync(includeHidden: true);
+    }
+
+    async Task SetHidden(ServiceItem s, bool hidden)
+    {
+        error = null;
+        var ok = await Editor.SetHiddenAsync(s.Id, hidden);
+        info = !ok ? "Услуга не найдена (возможно, её уже удалили)."
+             : hidden ? $"Услуга «{s.Name}» скрыта от клиентов."
+             : $"Услуга «{s.Name}» снова доступна клиентам.";
+        services = await Catalog.GetAllAsync(includeHidden: true);
+    }
+
+    class ServiceModel
+    {
+        [Required(ErrorMessage = "Введите название"), StringLength(150, ErrorMessage = "Название: до 150 символов")]
+        public string Name { get; set; } = "";
+
+        public string? Description { get; set; }
+
+        [Range(0, 99999999.99, ErrorMessage = "Цена: от 0 до 99 999 999,99")]
+        public decimal Price { get; set; }
+
+        [Range(ServiceEditor.MinDuration, ServiceEditor.MaxDuration, ErrorMessage = "Длительность: от 5 до 660 минут")]
+        public int Duration { get; set; } = 60;
+
+        public HashSet<long> ProfessionIds { get; set; } = new();
+    }
+}

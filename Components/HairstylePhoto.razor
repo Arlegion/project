@@ -1,0 +1,228 @@
+@inject PhotoService PhotoApi
+@inject FaceAnalysisService FaceApi
+
+<section class="hp">
+    <h2 class="cab-title">Подбор причёски по фото</h2>
+
+    @if (!loaded)
+    {
+        <p class="muted">Загрузка…</p>
+    }
+    else
+    {
+        @if (info is not null) { <p class="ok cab-msg">@info</p> }
+        @if (error is not null) { <p class="error cab-msg">@error</p> }
+
+        @if (photo is null)
+        {
+            <div class="photo-tips">
+                <b>Загрузите одно фото: по нему мы подберём подходящие стрижки</b>
+                <ul>
+                    <li>Лицо анфас, голова прямо, волосы не закрывают лицо</li>
+                    <li>Ровный дневной свет, без сильных теней и вспышки</li>
+                    <li>Без очков, шапок и фильтров</li>
+                </ul>
+            </div>
+
+            <label class="photo-drop @(busy ? "busy" : "")">
+                <InputFile OnChange="OnFileSelected" accept="image/jpeg,image/png,image/webp" disabled="@busy" />
+                <b>@(busy ? "Обработка фото…" : "Выбрать фото")</b>
+                <small>JPG, PNG или WebP · до @(PhotoProcessor.MaxUploadBytes / 1024 / 1024) МБ · от @PhotoProcessor.MinSide px по меньшей стороне</small>
+            </label>
+        }
+        else
+        {
+            <div class="hp-card">
+                <a class="hp-img" href="/photos/@(photo.Id)" target="_blank" rel="noopener">
+                    <img src="/photos/@(photo.Id)?thumb=true" alt="Ваше фото" />
+                </a>
+                <div class="hp-info">
+                    <b>Ваше фото</b>
+                    <small>Загружено @photo.CreatedAt.ToString("dd.MM.yyyy HH:mm") · @photo.Width×@photo.Height · @(photo.SizeBytes / 1024) КБ</small>
+
+                    @if (photo.Warnings.Length == 0)
+                    {
+                        <span class="photo-ok">Фото подходит для подбора</span>
+                    }
+                    else
+                    {
+                        <ul class="photo-warn">
+                            @foreach (var w in photo.Warnings) { <li>@w</li> }
+                        </ul>
+                    }
+
+                    <div class="hp-actions">
+                        <label class="photo-btn @(busy ? "busy" : "")">
+                            @(busy ? "Обработка…" : "Заменить фото")
+                            <InputFile OnChange="OnFileSelected" accept="image/jpeg,image/png,image/webp" disabled="@busy" />
+                        </label>
+                        @if (confirmDelete)
+                        {
+                            <span>Удалить фото?</span>
+                            <button class="danger" @onclick="Delete">Да</button>
+                            <button class="secondary" @onclick="() => confirmDelete = false">Нет</button>
+                        }
+                        else
+                        {
+                            <button class="secondary" @onclick="() => confirmDelete = true">Удалить</button>
+                        }
+                    </div>
+                </div>
+            </div>
+
+            <div class="fa">
+                <h3>Анализ лица</h3>
+
+                @if (analysisError is not null) { <p class="error cab-msg">@analysisError</p> }
+
+                @if (report is null)
+                {
+                    <p class="muted">
+                        Определим форму лица, лоб, линию челюсти, а также длину, структуру и цвет волос.
+                        Это основа для подбора стрижки.
+                    </p>
+                }
+                else if (!report.IsOk)
+                {
+                    <div class="fa-reject">
+                        <b>Анализ не выполнен</b>
+                        <span>@report.RejectReason</span>
+                        <span>Загрузите другое фото (кнопка «Заменить фото») и запустите анализ снова.</span>
+                    </div>
+                }
+                else
+                {
+                    <div class="fa-shape">
+                        <div>
+                            <small>Форма лица</small>
+                            <b>@FaceLabels.Label(FaceLabels.Shapes, report.FaceShape)</b>
+                            <span>@FaceLabels.ShapeHint(report.FaceShape)</span>
+                        </div>
+                        @if (report.FaceShape is not null)
+                        {
+                            <div class="fa-conf">
+                                <small>Уверенность: @Percent(report.ShapeConfidence)%</small>
+                                <div class="bar"><span style="width:@(Percent(report.ShapeConfidence))%"></span></div>
+                            </div>
+                        }
+                    </div>
+
+                    <dl class="fa-grid">
+                        <div><dt>Лоб</dt><dd>@FaceLabels.Label(FaceLabels.Foreheads, report.Forehead)</dd></div>
+                        <div><dt>Линия челюсти</dt><dd>@FaceLabels.Label(FaceLabels.Jawlines, report.Jawline)</dd></div>
+                        <div><dt>Длина волос</dt><dd>@FaceLabels.Label(FaceLabels.HairLengths, report.HairLength)</dd></div>
+                        <div><dt>Структура волос</dt><dd>@FaceLabels.Label(FaceLabels.HairTextures, report.HairTexture)</dd></div>
+                        <div><dt>Густота волос</dt><dd>@FaceLabels.Label(FaceLabels.HairDensities, report.HairDensity)</dd></div>
+                        <div><dt>Цвет волос</dt><dd>@FaceLabels.Label(FaceLabels.HairColors, report.HairColor)</dd></div>
+                        <div><dt>Линия роста волос</dt><dd>@FaceLabels.Label(FaceLabels.Hairlines, report.Hairline)</dd></div>
+                        <div><dt>Борода и усы</dt><dd>@FaceLabels.Label(FaceLabels.FacialHairs, report.FacialHair)</dd></div>
+                        <div><dt>Очки</dt><dd>@(report.Glasses ? "Да" : "Нет")</dd></div>
+                    </dl>
+
+                    @if (report.Warnings.Length > 0)
+                    {
+                        <ul class="photo-warn">
+                            @foreach (var w in report.Warnings) { <li>@w</li> }
+                        </ul>
+                    }
+                }
+
+                <div class="fa-actions">
+                    <label class="fa-consent">
+                        <input type="checkbox" @bind="consent" />
+                        Согласен(на) на отправку этого фото во внешний ИИ-сервис для анализа
+                    </label>
+                    <button disabled="@(!consent || analyzing)" @onclick="Analyze">
+                        @(analyzing ? "Анализируем…" : report is null ? "Проанализировать лицо" : "Проанализировать заново")
+                    </button>
+                </div>
+            </div>
+
+            @if (report is { IsOk: true })
+            {
+                <HairstyleRecommendations Report="report" />
+            }
+            else
+            {
+                <div class="hp-soon">
+                    <b>Топ подходящих стрижек</b>
+                    <span>Проанализируйте лицо, и мы подберём стрижки, которые подойдут вам больше всего.</span>
+                </div>
+            }
+        }
+
+        <p class="muted hp-note">
+            Фото видите только вы. Мы убираем из него скрытые данные, например геопозицию.
+        </p>
+    }
+</section>
+
+@code {
+    UserPhoto? photo;
+    FaceAnalysisReport? report;
+    bool loaded, busy, confirmDelete, analyzing, consent;
+    string? info, error, analysisError;
+
+    static int Percent(double v) => (int)Math.Round(Math.Clamp(v, 0, 1) * 100);
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            photo = await PhotoApi.GetAsync();
+            if (photo is not null) report = await FaceApi.GetAsync();
+        }
+        catch (UnauthorizedAccessException) { photo = null; }
+        loaded = true;
+    }
+
+    async Task OnFileSelected(InputFileChangeEventArgs e)
+    {
+        info = error = null;
+        confirmDelete = false;
+        busy = true;
+        StateHasChanged();
+
+        try
+        {
+            await using var stream = e.File.OpenReadStream(PhotoProcessor.MaxUploadBytes);
+            var (uploaded, err) = await PhotoApi.UploadAsync(stream, e.File.Name);
+            if (uploaded is null) error = err;
+            else
+            {
+                photo = uploaded;
+                report = null;          // анализ относился к прежнему фото
+                analysisError = null;
+                info = "Фото обработано и сохранено.";
+            }
+        }
+        catch (IOException)
+        {
+            error = $"Файл больше {PhotoProcessor.MaxUploadBytes / 1024 / 1024} МБ.";
+        }
+        busy = false;
+    }
+
+    async Task Delete()
+    {
+        info = error = null;
+        if (await PhotoApi.DeleteAsync()) info = "Фото удалено.";
+        photo = null;
+        report = null;
+        analysisError = null;
+        confirmDelete = false;
+    }
+
+    async Task Analyze()
+    {
+        info = error = analysisError = null;
+        analyzing = true;
+        StateHasChanged();
+
+        var (result, err) = await FaceApi.AnalyzeAsync();
+        if (result is null) analysisError = err;
+        else report = result;
+
+        analyzing = false;
+    }
+}

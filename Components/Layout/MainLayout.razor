@@ -1,0 +1,87 @@
+@inherits LayoutComponentBase
+@inject IConfiguration Config
+
+<header>
+    <a href="/" class="brand">@SalonName</a>
+    <nav>
+        <AuthorizeView Roles="User">
+            <NavLink href="/services">Услуги</NavLink>
+        </AuthorizeView>
+        <AuthorizeView Roles="Employee">
+            <NavLink href="/master">Мой график</NavLink>
+        </AuthorizeView>
+        <AuthorizeView Roles="Admin">
+            <NavLink href="/admin/reports">Отчёты</NavLink>
+            <details class="nav-drop">
+                <summary>Клиенты и сотрудники</summary>
+                <div class="nav-menu">
+                    <NavLink href="/admin/clients">Клиенты</NavLink>
+                    <NavLink href="/admin/staff">Сотрудники</NavLink>
+                </div>
+            </details>
+            <details class="nav-drop">
+                <summary>Услуги, скидки и заказы</summary>
+                <div class="nav-menu">
+                    <NavLink href="/admin/services">Услуги</NavLink>
+                    <NavLink href="/admin/discounts">Скидки</NavLink>
+                    <NavLink href="/admin/orders">Заказы</NavLink>
+                </div>
+            </details>
+            <NavLink href="/admin" Match="NavLinkMatch.All">Админ-панель</NavLink>
+        </AuthorizeView>
+        <AuthorizeView>
+            <Authorized>
+                <a href="/profile">@context.User.Identity?.Name</a>
+                <form method="post" action="/logout" style="display:inline">
+                    <button type="submit" class="link">Выйти</button>
+                </form>
+            </Authorized>
+            <NotAuthorized>
+                <a href="/login">Вход</a>
+                <a href="/register">Регистрация</a>
+            </NotAuthorized>
+        </AuthorizeView>
+        <button type="button" class="link theme-toggle" data-theme-toggle aria-label="Сменить тему оформления">
+            <span class="to-light">Светлая тема</span><span class="to-dark">Тёмная тема</span>
+        </button>
+    </nav>
+</header>
+<main>@Body</main>
+
+<footer class="site-footer">
+    <div class="footer-grid">
+        <div>
+            <div class="footer-brand">@SalonName</div>
+            <p>Онлайн-запись, подбор причёски по фото и личный кабинет с историей визитов.</p>
+        </div>
+        <div>
+            <h4>Контакты</h4>
+            <p>@WorkHours</p>
+            @if (!string.IsNullOrWhiteSpace(Config["Salon:Address"])) { <p>@Config["Salon:Address"]</p> }
+            @if (!string.IsNullOrWhiteSpace(Config["Salon:Phone"])) { <p>@Config["Salon:Phone"]</p> }
+        </div>
+        <div>
+            <h4>Навигация</h4>
+            <a href="/">Главная</a>
+            <AuthorizeView Roles="User">
+                <Authorized>
+                    <a href="/services">Услуги и запись</a>
+                    <a href="/profile">Личный кабинет</a>
+                </Authorized>
+                <NotAuthorized>
+                    <a href="/login">Вход</a>
+                    <a href="/register">Регистрация</a>
+                </NotAuthorized>
+            </AuthorizeView>
+        </div>
+    </div>
+    <div class="footer-copy">© @DateTime.Now.Year @SalonName</div>
+</footer>
+
+@code {
+    string SalonName => Config["Salon:Name"] is { Length: > 0 } n ? n : "Парикмахерская";
+
+    string WorkHours => Config["Salon:Hours"] is { Length: > 0 } h
+        ? h
+        : $"Работаем с {WorkloadService.OpenHour}:00 до {WorkloadService.CloseHour}:00";
+}

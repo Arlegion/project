@@ -1,0 +1,86 @@
+@page "/login"
+@using System.Security.Claims
+@using Microsoft.AspNetCore.Authentication
+@inject UserService Users
+@inject LoginVerifier Verifier
+@inject NavigationManager Nav
+@inject ILogger<Login> Log
+
+<PageTitle>Вход</PageTitle>
+<div class="auth">
+<h1>Вход</h1>
+
+@if (Registered) { <p class="ok">Регистрация прошла успешно. Теперь войдите.</p> }
+
+<EditForm Model="Model" FormName="login" OnValidSubmit="DoLogin" method="post" class="form">
+    <DataAnnotationsValidator />
+    @if (error is not null) { <p class="error">@error</p> }
+    <label>Логин <InputText @bind-Value="Model.Login" /></label>
+    <label>Пароль <InputText type="password" @bind-Value="Model.Password" /></label>
+    <button type="submit">Войти</button>
+</EditForm>
+<p>Нет аккаунта? <a href="/register">Зарегистрироваться</a></p>
+</div>
+
+@code {
+    [CascadingParameter] HttpContext HttpContext { get; set; } = default!;
+    [SupplyParameterFromQuery(Name = "registered")] string? RegisteredFlag { get; set; }
+    [SupplyParameterFromQuery(Name = "returnUrl")] string? ReturnUrl { get; set; }
+    [SupplyParameterFromForm] LoginModel Model { get; set; } = new();
+    string? error;
+    bool Registered => RegisteredFlag == "1";
+
+    async Task DoLogin()
+    {
+        // 1) Клиент: пароль и код из письма
+        var user = await Users.LoginAsync(Model.Login, Model.Password);
+        if (user is not null)
+        {
+            if (string.IsNullOrWhiteSpace(user.Email))
+            {
+                error = "У этого аккаунта не указан email, код отправить нельзя.";
+                return;
+            }
+
+            string token;
+            try
+            {
+                token = await Verifier.StartAsync(user);
+            }
+            catch (Exception ex) when (ex is not Microsoft.AspNetCore.Components.NavigationException)
+            {
+                Log.LogError(ex, "Ошибка отправки письма");
+                error = "Не удалось отправить письмо: " + ex.Message;
+                return;
+            }
+
+            Nav.NavigateTo($"/login-code?token={token}", forceLoad: true);
+            return;
+        }
+
+        // 2) Сотрудник или администратор (таблица employees): вход по логину и паролю
+        var staff = await Users.LoginStaffAsync(Model.Login, Model.Password);
+        if (staff is null) { error = "Неверный логин или пароль"; return; }
+
+        var claims = new List<Claim>
+        {
+            new(ClaimTypes.NameIdentifier, "staff-" + staff.Id),
+            new(ClaimTypes.Name, staff.Name),
+            new("login", staff.Login),
+            new(ClaimTypes.Role, staff.IsAdmin ? "Admin" : "Employee")
+        };
+        await HttpContext.SignInAsync("Cookies", new ClaimsPrincipal(new ClaimsIdentity(claims, "Cookies")));
+
+        var target = IsLocal(ReturnUrl) ? ReturnUrl! : staff.IsAdmin ? "/profile" : "/master";
+        Nav.NavigateTo(target, forceLoad: true);
+    }
+
+    static bool IsLocal(string? url) =>
+        !string.IsNullOrEmpty(url) && url.StartsWith('/') && !url.StartsWith("//") && !url.StartsWith("/\\");
+
+    class LoginModel
+    {
+        [Required(ErrorMessage = "Введите логин")] public string Login { get; set; } = "";
+        [Required(ErrorMessage = "Введите пароль")] public string Password { get; set; } = "";
+    }
+}

@@ -1,0 +1,148 @@
+@inject HairstyleAdviceService AdviceApi
+
+<section class="rec">
+    <h3>Подбор стрижек ИИ</h3>
+    <p class="muted">
+        ИИ смотрит на ваше фото и сам предлагает подходящие стрижки, не из готового списка.
+        Укажите пожелания и нажмите «Подобрать».
+    </p>
+
+    @if (Report.FaceShape is null || Report.ShapeConfidence < 0.6)
+    {
+        <p class="photo-warn rec-note">
+            Форма лица определена не уверенно, поэтому подборка может быть неточной. Для точности загрузите более чёткое фото анфас.
+        </p>
+    }
+
+    <div class="rec-filters">
+        <label>Какие стрижки
+            <select @bind="audience">
+                <option value="any">Любые</option>
+                <option value="men">Мужские</option>
+                <option value="women">Женские</option>
+            </select>
+        </label>
+        <label>Стиль
+            <select @bind="styleKind">
+                <option value="any">Любой</option>
+                <option value="alt">Неформальный</option>
+                <option value="classic">Повседневный</option>
+            </select>
+        </label>
+        <label>Желаемая длина
+            <select @bind="wish">
+                <option value="any">Любая</option>
+                <option value="short">Короткая</option>
+                <option value="medium">Средняя</option>
+                <option value="long">Длинная</option>
+            </select>
+        </label>
+        <label class="rec-check">
+            <input type="checkbox" @bind="lowCare" /> Минимум ухода
+        </label>
+    </div>
+
+    <div class="fa-actions rec-actions">
+        <label class="fa-consent">
+            <input type="checkbox" @bind="consent" />
+            Согласен(на) на отправку этого фото во внешний ИИ-сервис для подбора стрижек
+        </label>
+        <button disabled="@(!consent || busy)" @onclick="Advise">
+            @(busy ? "ИИ подбирает стрижки…" : advice is null ? "Подобрать стрижки" : "Подобрать заново")
+        </button>
+    </div>
+
+    @if (error is not null) { <p class="error cab-msg">@error</p> }
+
+    @if (advice is not null)
+    {
+        @if (advice.Notice is not null)
+        {
+            <p class="photo-warn rec-note">@advice.Notice</p>
+        }
+
+        @for (var i = 0; i < advice.Items.Count; i++)
+        {
+            var m = advice.Items[i];
+            <article class="rec-card">
+                <div class="rec-rank">@(i + 1)</div>
+                <div class="rec-body">
+                    <div class="rec-head">
+                        <b>@m.Name</b>
+                        <span class="rec-score">@m.Match%</span>
+                    </div>
+                    <div class="bar"><span style="width:@(m.Match)%"></span></div>
+                    <div class="rec-chips">
+                        @if (m.Length.Length > 0) { <span>Длина: @HairstyleLabels.Length(m.Length)</span> }
+                        <span>Уход: @HairstyleLabels.Maintenance(m.Maintenance)</span>
+                        @if (m.Trend.Length > 0) { <span class="rec-trend">@m.Trend</span> }
+                    </div>
+                    @if (m.Description.Length > 0) { <p class="rec-desc">@m.Description</p> }
+
+                    @if (m.Reasons.Length > 0)
+                    {
+                        <b class="rec-sub">Почему подходит</b>
+                        <ul class="rec-ok">
+                            @foreach (var t in m.Reasons) { <li>@t</li> }
+                        </ul>
+                    }
+                    @if (m.Cautions.Length > 0)
+                    {
+                        <b class="rec-sub">Что учесть</b>
+                        <ul class="photo-warn">
+                            @foreach (var t in m.Cautions) { <li>@t</li> }
+                        </ul>
+                    }
+                    @if (m.StylingTip.Length > 0) { <p class="rec-tip">Укладка: @m.StylingTip</p> }
+                    @if (m.AskBarber.Length > 0) { <p class="rec-tip">Что сказать мастеру: «@m.AskBarber»</p> }
+                </div>
+            </article>
+        }
+
+        <div class="rec-foot">
+            <span class="muted">
+                Подборку составляет ИИ по вашему фото, она ориентировочная. Окончательный выбор лучше обсудить с мастером.
+            </span>
+            <a class="rec-cta" href="/services">Записаться на стрижку</a>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public FaceAnalysisReport Report { get; set; } = default!;
+
+    string audience = "any", wish = "any", styleKind = "any";
+    bool lowCare, consent, busy;
+    string? error;
+    AiAdvice? advice;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            advice = await AdviceApi.GetAsync();
+            if (advice is not null)
+            {
+                // Показываем последние выбранные пожелания
+                audience = advice.Prefs.Audience;
+                wish = advice.Prefs.LengthWish;
+                styleKind = advice.Prefs.Style;
+                lowCare = advice.Prefs.LowCare;
+            }
+        }
+        catch (UnauthorizedAccessException) { advice = null; }
+    }
+
+    async Task Advise()
+    {
+        error = null;
+        busy = true;
+        StateHasChanged();
+
+        var (result, err) = await AdviceApi.AdviseAsync(new HairstylePreferences(audience, wish, lowCare, styleKind));
+        if (result is null) error = err;
+        else advice = result;
+
+        busy = false;
+    }
+}

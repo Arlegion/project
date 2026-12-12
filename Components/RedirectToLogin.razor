@@ -1,0 +1,10 @@
+@inject NavigationManager Nav
+
+@code {
+    // Неавторизованного отправляем на вход и возвращаем на запрошенную страницу после входа
+    protected override void OnInitialized()
+    {
+        var path = "/" + Nav.ToBaseRelativePath(Nav.Uri);
+        Nav.NavigateTo("/login?returnUrl=" + Uri.EscapeDataString(path), forceLoad: true);
+    }
+}

@@ -1,0 +1,179 @@
+@page "/"
+@inject NavigationManager Nav
+@inject ServiceCatalog Catalog
+@inject IConfiguration Config
+@inject Microsoft.AspNetCore.Hosting.IWebHostEnvironment Env
+
+<PageTitle>@SalonName: стрижки и онлайн-запись</PageTitle>
+
+<section class="hero">
+    <div class="hero-text">
+        <h1>Стрижка, которая подойдёт вашему лицу</h1>
+        <p class="hero-lead">
+            Загрузите фото в личном кабинете: программа предложит пять вариантов и объяснит, чем каждый хорош.
+            Потом выберете мастера и время, звонить не придётся.
+        </p>
+        <div class="hero-actions">
+            <AuthorizeView Roles="User">
+                <Authorized>
+                    <a class="btn btn-primary" href="/services">Записаться</a>
+                    <a class="btn btn-outline" href="/profile">Подобрать по фото</a>
+                </Authorized>
+                <NotAuthorized>
+                    <a class="btn btn-primary" href="/register">Записаться</a>
+                    <a class="btn btn-outline" href="/login">Уже есть аккаунт</a>
+                </NotAuthorized>
+            </AuthorizeView>
+        </div>
+        <p class="hero-hours">
+            <span>@WorkHours</span>
+            @if (!string.IsNullOrWhiteSpace(Config["Salon:Address"])) { <span>@Config["Salon:Address"]</span> }
+            @if (!string.IsNullOrWhiteSpace(Config["Salon:Phone"])) { <span>@Config["Salon:Phone"]</span> }
+        </p>
+    </div>
+    <div class="hero-visual">
+        @if (heroPhoto is not null)
+        {
+            <img class="hero-photo" src="@heroPhoto" alt="Фото салона" />
+        }
+        else
+        {
+            <div class="pole" aria-hidden="true"></div>
+        }
+    </div>
+</section>
+
+@if (services.Count > 0)
+{
+    <section class="board">
+        <div class="board-head">
+            <h2>Прайс-лист</h2>
+            <a href="/services">Все услуги и запись</a>
+        </div>
+        <div class="board-rows">
+            @foreach (var s in services)
+            {
+                <div class="price-row">
+                    <span class="name">
+                        @s.Name
+                        <small>@s.Duration мин@(string.IsNullOrWhiteSpace(s.Description) ? "" : ", " + s.Description)</small>
+                    </span>
+                    <span class="leader"></span>
+                    <span class="price">@s.Price.ToString("0.##") <i class="nbrb-icon">BYN</i></span>
+                </div>
+            }
+        </div>
+    </section>
+}
+
+@if (masters.Count > 0)
+{
+    <section>
+        <h2>Мастера</h2>
+        <ul class="roster">
+            @foreach (var m in masters)
+            {
+                <li>
+                    <span class="r-name">@m.Name</span>
+                    <span class="r-role">@m.Profession</span>
+                </li>
+            }
+        </ul>
+    </section>
+}
+
+<section class="info">
+    <div>
+        <h2>Как подобрать стрижку по фото</h2>
+        <ol class="how">
+            <li>
+                <b>Загрузите фото</b>
+                <span>Лицом к камере, при хорошем свете, без шапки и очков. Фото видите только вы.</span>
+            </li>
+            <li>
+                <b>Посмотрите подборку</b>
+                <span>Программа определит форму лица и тип волос и предложит пять стрижек: что в них подходит и на что стоит обратить внимание.</span>
+            </li>
+            <li>
+                <b>Запишитесь к мастеру</b>
+                <span>Покажите подборку на приёме: мастер подскажет, что из этого получится именно на ваших волосах.</span>
+            </li>
+        </ol>
+    </div>
+    <aside>
+        <h2>Скидки</h2>
+        <p>
+            На первый визит, в день рождения и на утреннее время. Просить о скидке не нужно:
+            если вы подходите, она появится в записи сама.
+        </p>
+    </aside>
+</section>
+
+@if (galleryPhotos.Count > 0)
+{
+    <section>
+        <h2>В салоне</h2>
+        <div class="gallery">
+            @foreach (var photo in galleryPhotos)
+            {
+                <img src="@photo" alt="Фото салона" loading="lazy" />
+            }
+        </div>
+    </section>
+}
+
+<section class="closing">
+    <p>Записаться можно прямо сейчас.</p>
+    <AuthorizeView Roles="User">
+        <Authorized><a class="btn btn-primary" href="/services">Выбрать услуги</a></Authorized>
+        <NotAuthorized><a class="btn btn-primary" href="/register">Создать аккаунт</a></NotAuthorized>
+    </AuthorizeView>
+</section>
+
+@code {
+    [CascadingParameter] Task<AuthenticationState>? AuthState { get; set; }
+
+    List<ServiceItem> services = new();
+    List<MasterItem> masters = new();
+    string? heroPhoto;
+    List<string> galleryPhotos = new();
+
+    static readonly string[] Extensions = { ".jpg", ".jpeg", ".webp", ".png" };
+
+    string SalonName => Config["Salon:Name"] is { Length: > 0 } n ? n : "Парикмахерская";
+
+    string WorkHours => Config["Salon:Hours"] is { Length: > 0 } h
+        ? h
+        : $"Работаем с {WorkloadService.OpenHour}:00 до {WorkloadService.CloseHour}:00";
+
+    // Путь к фото из wwwroot/img (например, hero.jpg) или null, если файла нет
+    string? Photo(string name)
+    {
+        foreach (var ext in Extensions)
+            if (File.Exists(Path.Combine(Env.WebRootPath, "img", name + ext)))
+                return "img/" + name + ext;
+        return null;
+    }
+
+    // Для администратора главная страница — личный кабинет, для мастера — его график на сегодня
+    protected override async Task OnInitializedAsync()
+    {
+        if (AuthState is not null)
+        {
+            var user = (await AuthState).User;
+            if (user.IsInRole("Admin")) { Nav.NavigateTo("/profile"); return; }
+            if (user.IsInRole("Employee")) { Nav.NavigateTo("/master"); return; }
+        }
+
+        heroPhoto = Photo("hero");
+        galleryPhotos = Enumerable.Range(1, 6).Select(i => Photo($"gallery-{i}")).OfType<string>().ToList();
+
+        // Услуги и мастера для витрины. Если база временно недоступна, страница всё равно открывается
+        try
+        {
+            services = (await Catalog.GetAllAsync()).Take(8).ToList();
+            masters = (await Catalog.GetMastersAsync(forClients: true)).Take(8).ToList();
+        }
+        catch (Exception) { }
+    }
+}
